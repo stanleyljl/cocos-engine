@@ -424,10 +424,12 @@ uint8_t RenderTree::computeEdgeMask(const Node &root, NodeAddress address, const
     return edges;
 }
 
-void RenderTree::forEachVisibleNode(const TargetTree &target, const geometry::Frustum &frustum, const Vec3 &origin, const std::function<void(const QuadNode &, const LandscapeRegion &)> &visit) const {
+void RenderTree::forEachVisibleNode(const LandscapeData &data, const geometry::Frustum &frustum, const Vec3 &origin, const std::function<void(const QuadNode &, const LandscapeRegion &)> &visit) const {
     traverse([&](const RenderTree::Node &treeNode) {
         const auto &node = treeNode.geometry;
-        const auto region = target.region(node.address());
+        // Management nodes may cover several sectors above maxTileLevel.
+        const float size = std::ldexp(data.sectorSize, static_cast<int>(node.level) - static_cast<int>(data.maxTileLevel));
+        const LandscapeRegion region{node.ix * size, node.iz * size, size};
         const geometry::AABB bounds{
             region.x + region.size * 0.5F + origin.x, (node.minY + node.maxY) * 0.5F + origin.y, region.z + region.size * 0.5F + origin.z,
             region.size * 0.5F, (node.maxY - node.minY) * 0.5F, region.size * 0.5F

@@ -81,7 +81,6 @@ public:
     void removeNode(uint64_t nodeKey);
     // Camera motion changes visibility/fade, never the fixed decal lattice.
     void updateView(const Vec3 &viewPosition);
-    void refreshInstances(const Vec3 &viewPosition);
     void preparePasses(uint32_t stamp);
     void collectPassModels(const QuadNode &node, const geometry::Frustum &frustum, bool shadow, ccstd::vector<const scene::Model *> &models) const;
 

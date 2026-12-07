@@ -1,13 +1,12 @@
 // Copyright (c) 2026 Xiamen Yaji Software Co., Ltd.
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
-import { Frustum } from '../core/geometry';
 import { Vec3 } from '../core/math';
 import { assert } from '../core/platform/debug';
 import { LandscapeAsset } from './Asset';
 import { LandscapeResidency } from './Residency';
-import { VTRenderer, ResourceRequirements } from './VTRenderer';
+import { VTRenderer, LandscapeResourceSet } from './VTRenderer';
 import { TargetTree, RenderTree, RenderTreeChanges, MorphRange } from './Quadtree';
-import { LandscapeRegion, QuadNode, NodeAddress, NodeKey, ReadonlyVTGridMapping, VTGridMapping, VTPageAddress, VTPageLayout } from './Data';
+import { NodeAddress, NodeKey, ReadonlyVTGridMapping, VTGridMapping, VTPageAddress, VTPageLayout } from './Data';
 import * as config from './Config';
 
 interface NodeResources {
@@ -70,7 +69,7 @@ export class LandscapeSchedule {
     }
 
     // Call after Renderer has synchronized models to the prepared tree.
-    public finishUpdate (): void {
+    public releaseUnused (): void {
         // Retire resources only after models stop referring to the previous snapshot.
         let released = false;
         for (const [key, node] of this._nodes) {
@@ -125,10 +124,6 @@ export class LandscapeSchedule {
         return !this.isStable();
     }
 
-    public forEachVisibleNode (frustum: Readonly<Frustum>, origin: Readonly<Vec3>, visit: (node: QuadNode, region: LandscapeRegion) => void): void {
-        this._renderTree.forEachVisibleNode(this._targetTree, frustum, origin, visit);
-    }
-
     // Resource requests.
     private queryMapping (address: NodeAddress): ReadonlyVTGridMapping | null {
         const node = this._nodes.get(address.key());
@@ -180,15 +175,14 @@ export class LandscapeSchedule {
         const capacity = this._vtRenderer.capacityQuery();
         for (const address of this.requests()) {
             const existing = this._nodes.get(address.key());
-            if (existing && existing.pending.pages.length) {
-                continue;
-            }
             const current = this.queryMapping(address);
-            if (!rootsReady && (current || address.level !== data.maxTileLevel)) {
+            const hasPending = existing !== undefined && existing.pending.pages.length > 0;
+            const needsRootMapping = !current && address.level === data.maxTileLevel;
+            if (hasPending || (!rootsReady && !needsRootMapping)) {
                 continue;
             }
             let pending = new VTGridMapping();
-            if (!current && address.level === data.maxTileLevel) {
+            if (needsRootMapping) {
                 pending.pages = [new VTPageAddress(layout.rootLevel(), address.x, address.z)];
             } else {
                 const geometry = this._targetTree.find(address)!.geometry;
@@ -198,11 +192,8 @@ export class LandscapeSchedule {
                 continue;
             }
             const mappingCount = this._nodes.size + (existing ? 0 : 1);
-            if (!this._vtRenderer.pageTable().canFit(mappingCount)) {
-                continue;
-            }
             const source = address.ancestor(Math.max(address.level, data.minTileLevel));
-            if (!capacity.canPrepare(pending.pages, [source], resources)) {
+            if (!this._vtRenderer.pageTable().canFit(mappingCount) || !capacity.canPrepare(pending.pages, [source], resources)) {
                 continue;
             }
             this.appendResources(resources, address, pending);
@@ -214,8 +205,8 @@ export class LandscapeSchedule {
         return true;
     }
 
-    private collectResources (): ResourceRequirements {
-        const resources: ResourceRequirements = { sources: new Map(), pages: new Map() };
+    private collectResources (): LandscapeResourceSet {
+        const resources: LandscapeResourceSet = { sources: new Map(), pages: new Map() };
         for (const node of this._nodes.values()) {
             this.appendResources(resources, node.address, node.current);
             this.appendResources(resources, node.address, node.pending);
@@ -223,7 +214,7 @@ export class LandscapeSchedule {
         return resources;
     }
 
-    private appendResources (resources: ResourceRequirements, address: NodeAddress, mapping: ReadonlyVTGridMapping): void {
+    private appendResources (resources: LandscapeResourceSet, address: NodeAddress, mapping: ReadonlyVTGridMapping): void {
         if (!mapping.pages.length) {
             return;
         }

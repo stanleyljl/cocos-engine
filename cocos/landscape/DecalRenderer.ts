@@ -263,13 +263,6 @@ export class DecalRenderer {
         });
     }
 
-    public refreshInstances (position: Readonly<Vec3>): void {
-        this.updateView(position);
-        for (const entry of this._nodes.values()) {
-            entry.draws.forEach((draw) => this.updateInstance(draw, entry.terrain));
-        }
-    }
-
     public preparePasses (stamp: number): void {
         for (const entry of this._nodes.values()) {
             for (const draw of entry.draws) {
@@ -385,7 +378,10 @@ export class DecalRenderer {
             model.setSubModelMaterial(0, this._wireframe ? this._wire! : this._solid!);
             bindLandscapeModelTextures(model);
         });
-        this.refreshInstances(this._viewPosition);
+        this.updateView(this._viewPosition);
+        for (const entry of this._nodes.values()) {
+            entry.draws.forEach((draw) => this.updateInstance(draw, entry.terrain));
+        }
         this.compilePipelines();
     }
 

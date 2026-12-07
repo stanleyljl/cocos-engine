@@ -403,10 +403,12 @@ export class RenderTree {
 
     // Visits renderable leaves whose geometry bounds intersect the frustum, in traversal order.
     // Passes each leaf's geometry and terrain-local region; internal nodes are only used for pruning.
-    public forEachVisibleNode (target: TargetTree, frustum: Readonly<Frustum>, origin: Readonly<Vec3>, visit: (node: QuadNode, region: LandscapeRegion) => void): void {
+    public forEachVisibleNode (data: Readonly<LandscapeData>, frustum: Readonly<Frustum>, origin: Readonly<Vec3>, visit: (node: QuadNode, region: LandscapeRegion) => void): void {
         this.traverse((treeNode) => {
             const node = treeNode.geometry;
-            const region = target.region(node.address());
+            // Management nodes may cover several sectors above maxTileLevel.
+            const size = data.sectorSize * 2 ** (node.level - data.maxTileLevel);
+            const region = { x: node.ix * size, z: node.iz * size, size };
             const bounds = new AABB(region.x + region.size * 0.5 + origin.x, (node.minY + node.maxY) * 0.5 + origin.y, region.z + region.size * 0.5 + origin.z, region.size * 0.5, (node.maxY - node.minY) * 0.5, region.size * 0.5);
             if (!intersect.aabbFrustum(bounds, frustum)) {
                 return false;

@@ -11,7 +11,7 @@ import { VTPageComposer, VTPageInstance, VTPageMipGenerator } from './VTPageStag
 import { LandscapeData, LandscapeRegion, NodeAddress, NodeKey, ReadonlyVTGridMapping, VTGridMapping, VTPageAddress, VTPageLayout, VTPageSources } from './Data';
 import * as config from './Config';
 
-export interface ResourceRequirements {
+export interface LandscapeResourceSet {
     // Keyed by address because JS sets compare address objects by identity.
     sources: Map<NodeKey, NodeAddress>;
     pages: Map<NodeKey, VTPageAddress>;
@@ -24,7 +24,7 @@ export class VTCapacityQuery {
     constructor (private readonly _renderer: VTRenderer, private readonly _residency: LandscapeResidency) {}
 
     // Candidate lists are unique; retained resources have already passed address validation.
-    public canPrepare (pages: readonly VTPageAddress[], sources: readonly NodeAddress[], retained: ResourceRequirements = { sources: new Map(), pages: new Map() }): boolean {
+    public canPrepare (pages: readonly VTPageAddress[], sources: readonly NodeAddress[], retained: LandscapeResourceSet = { sources: new Map(), pages: new Map() }): boolean {
         let sharedSources = 0;
         for (const source of sources) {
             if (retained.sources.has(source.key())) {
@@ -80,7 +80,7 @@ export class VTPageTable {
     private _entries = new Uint8Array();
     private readonly _freeSlots: number[] = [];
     private _size = 0;
-    private _count = 0;
+    private _nextSlot = 0;
 
     public destroy (): void {
         this._texture?.destroy();
@@ -88,15 +88,17 @@ export class VTPageTable {
         this._entries = new Uint8Array();
         this._freeSlots.length = 0;
         this._size = 0;
-        this._count = 0;
+        this._nextSlot = 0;
     }
 
-    public canFit (count: number): boolean {
-        return this.requiredSize(count) !== 0;
+    // Checks the device size limit for a total slot count, not allocation success.
+    public canFit (slotCount: number): boolean {
+        return this.requiredSize(slotCount) !== 0;
     }
 
-    public ensureCapacity (count: number): boolean {
-        const size = this.requiredSize(count);
+    // Reserves a total slot count before draws allocate their slots.
+    public ensureCapacity (slotCount: number): boolean {
+        const size = this.requiredSize(slotCount);
         if (!size) {
             return false;
         }
@@ -125,19 +127,20 @@ export class VTPageTable {
         if (this._freeSlots.length) {
             return this._freeSlots.pop()!;
         }
-        if ((this._count + 1) * VTGridMapping.CELL_COUNT * 2 > this._entries.length) {
+        if ((this._nextSlot + 1) * VTGridMapping.CELL_COUNT * 2 > this._entries.length) {
             throw new Error('Landscape page table capacity was not reserved');
         }
-        return this._count++;
+        return this._nextSlot++;
     }
 
     public release (slot: number): void {
         this._freeSlots.push(slot);
     }
 
-    public update (slot: number, mapping: ReadonlyVTGridMapping, pages: VTRenderer): boolean {
+    // Returns whether the CPU mapping changed and needs uploading.
+    public update (slot: number, mapping: ReadonlyVTGridMapping, renderer: VTRenderer): boolean {
         const physical = mapping.pages.map((page) => {
-            const index = pages.resolve(page);
+            const index = renderer.resolve(page);
             if (index < 0) {
                 throw new Error('Exact VT page must be published before drawing');
             }
@@ -157,19 +160,20 @@ export class VTPageTable {
         return true;
     }
 
-    public upload (slots: readonly number[]): void {
+    // Uploads unique slots; sorts the caller-owned batch in place.
+    public upload (slots: number[]): void {
         if (!slots.length) {
             return;
         }
-        const sorted = slots.slice().sort((a, b) => a - b);
+        slots.sort((a, b) => a - b);
         const copies: BufferTextureCopy[] = [];
         const buffers: Uint8Array[] = [];
         const cells = VTGridMapping.CELL_COUNT;
-        for (let i = 0; i < sorted.length; ++i) {
-            const first = sorted[i] * cells;
+        for (let i = 0; i < slots.length; ++i) {
+            const first = slots[i] * cells;
             let width = cells;
-            while (i + 1 < sorted.length && sorted[i + 1] === sorted[i] + 1
-                && Math.floor(sorted[i + 1] * cells / this._size) === Math.floor(first / this._size)) {
+            while (i + 1 < slots.length && slots[i + 1] === slots[i] + 1
+                && Math.floor(slots[i + 1] * cells / this._size) === Math.floor(first / this._size)) {
                 ++i;
                 width += cells;
             }
@@ -188,9 +192,9 @@ export class VTPageTable {
         return this._texture!;
     }
 
-    private requiredSize (count: number): number {
+    private requiredSize (slotCount: number): number {
         let size = Math.max(256, this._size);
-        while (size * size < count * VTGridMapping.CELL_COUNT) {
+        while (size * size < slotCount * VTGridMapping.CELL_COUNT) {
             size *= 2;
         }
         return size <= director.root!.device.capabilities.maxTextureSize ? size : 0;
@@ -371,7 +375,7 @@ export class VTRenderer {
         }
         this._sourceRequests = Array.from(sources.values());
         // Keep this batch pinned through Residency.update() and GPU submission.
-        this.renderPages(this._residency, pages, budget);
+        this.renderPages(pages, budget);
         return true;
     }
 
@@ -405,7 +409,7 @@ export class VTRenderer {
         return true;
     }
 
-    private renderPages (residency: LandscapeResidency, pages: readonly VTPageAddress[], maxPages: number): number {
+    private renderPages (pages: readonly VTPageAddress[], maxPages: number): number {
         if (!maxPages) {
             return 0;
         }
@@ -416,7 +420,7 @@ export class VTRenderer {
             if (!page.needsComposition()) {
                 continue;
             }
-            const instance = this._composer.prepareInputs(slot, this.region(address), this.selectSources(address, this._refineFarDetail, this._triplanarEnabled), residency);
+            const instance = this._composer.prepareInputs(slot, this.region(address), this.selectSources(address, this._refineFarDetail, this._triplanarEnabled), this._residency);
             if (instance) {
                 batch.push(instance);
                 if (batch.length === maxPages) {

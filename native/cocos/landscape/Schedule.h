@@ -1,22 +1,17 @@
 // Copyright (c) 2026 Xiamen Yaji Software Co., Ltd.
 #pragma once
 
-#include <functional>
 #include <memory>
 #include "base/std/container/vector.h"
 #include "base/std/container/map.h"
 #include "landscape/Quadtree.h"
 #include "math/Vec3.h"
 
-namespace cc::geometry {
-class Frustum;
-}
-
 namespace cc::landscape {
 class LandscapeAsset;
 class LandscapeResidency;
 class VTRenderer;
-struct ResourceRequirements;
+struct LandscapeResourceSet;
 
 // Owns target/render trees and coordinates resource requests and publication.
 class LandscapeSchedule {
@@ -28,7 +23,7 @@ public:
     void update(const Vec3 &camera, const Vec3 &origin);
     RenderTree::Changes prepareRenderTree();
     // Call after Renderer has synchronized models to the prepared tree.
-    void finishUpdate();
+    void releaseUnused();
 
     const RenderTree &renderTree() const { return *_renderTree; }
     const ccstd::vector<TargetTree::MorphRange> &lodMorphRanges() const { return _targetTree->lodMorphRanges(); }
@@ -37,8 +32,6 @@ public:
     bool isReady() const { return _ready; }
     // Current capacity-admitted requests are ready and draw selection is stable.
     bool isStable() const;
-
-    void forEachVisibleNode(const geometry::Frustum &frustum, const Vec3 &origin, const std::function<void(const QuadNode &, const LandscapeRegion &)> &visit) const;
 
 private:
     struct NodeResources {
@@ -52,8 +45,8 @@ private:
     bool prepareRequests();
     ccstd::vector<NodeAddress> requests() const;
     const VTGridMapping *queryMapping(NodeAddress address) const;
-    ResourceRequirements collectResources() const;
-    void appendResources(ResourceRequirements &resources, NodeAddress address, const VTGridMapping &mapping) const;
+    LandscapeResourceSet collectResources() const;
+    void appendResources(LandscapeResourceSet &resources, NodeAddress address, const VTGridMapping &mapping) const;
     void retain(NodeAddress address, const VTGridMapping &mapping);
     void release(NodeAddress address, VTGridMapping &mapping);
 

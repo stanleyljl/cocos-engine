@@ -41,7 +41,7 @@ namespace cc::landscape {
 class LandscapeAsset;
 class VTRenderer;
 
-struct ResourceRequirements {
+struct LandscapeResourceSet {
     struct AddressLess {
         bool operator()(NodeAddress a, NodeAddress b) const { return a.key() < b.key(); }
         bool operator()(VTPageAddress a, VTPageAddress b) const { return a.key() < b.key(); }
@@ -56,7 +56,7 @@ class VTCapacityQuery {
 public:
     VTCapacityQuery(const VTRenderer &renderer, const LandscapeResidency &residency);
     // Candidate lists are unique; retained resources have already passed address validation.
-    bool canPrepare(const ccstd::vector<VTPageAddress> &pages, const ccstd::vector<NodeAddress> &sources, const ResourceRequirements &retained = {});
+    bool canPrepare(const ccstd::vector<VTPageAddress> &pages, const ccstd::vector<NodeAddress> &sources, const LandscapeResourceSet &retained = {});
 
 private:
     const VTRenderer &_renderer;
@@ -71,17 +71,17 @@ public:
     VTPageTable();
     ~VTPageTable();
     void destroy();
-    bool canFit(uint32_t count) const;
-    bool ensureCapacity(uint32_t count);
+    // Checks the device size limit for a total slot count, not allocation success.
+    bool canFit(uint32_t slotCount) const;
+    // Reserves a total slot count before draws allocate their slots.
+    bool ensureCapacity(uint32_t slotCount);
     uint32_t allocate();
     void release(uint32_t slot);
-    bool update(uint32_t slot, const VTGridMapping &mapping, const VTRenderer &pages);
+    // Returns whether the CPU mapping changed and needs uploading.
+    bool update(uint32_t slot, const VTGridMapping &mapping, const VTRenderer &renderer);
+    // Uploads unique slots; accepts a moved batch to sort without copying it.
     void upload(ccstd::vector<uint32_t> slots);
     gfx::Texture *texture() const { return _texture.get(); }
-
-protected:
-    // CPU allocation step; runtime callers use ensureCapacity() to update both mirrors.
-    void resizeEntries(size_t count);
 
 private:
     struct Entry {
@@ -90,13 +90,13 @@ private:
     };
     static_assert(sizeof(Entry) == 2, "VT page table entries must match RG8 texels");
 
-    uint32_t requiredSize(uint32_t count) const;
+    uint32_t requiredSize(uint32_t slotCount) const;
 
     IntrusivePtr<gfx::Texture> _texture;
     ccstd::vector<Entry> _entries;
     ccstd::vector<uint32_t> _freeSlots;
     uint32_t _size{0};
-    uint32_t _count{0};
+    uint32_t _nextSlot{0};
 };
 
 class VTRenderer {
@@ -169,8 +169,7 @@ private:
         VTPageAddress address;
         uint32_t count{0};
     };
-    uint32_t renderPages(LandscapeResidency &residency, const ccstd::vector<VTPageAddress> &pages, uint32_t maxPages);
-    bool initResources(const LandscapeAsset &asset, LandscapeResidency &residency, const MaterialLibrary &materials, DecalRenderer &decals, uint32_t atlasSize, bool compressed);
+    uint32_t renderPages(const ccstd::vector<VTPageAddress> &pages, uint32_t maxPages);
     bool validateRootCapacity() const;
     int allocate(VTPageAddress address);
     uint32_t sourceLevel(float size) const;

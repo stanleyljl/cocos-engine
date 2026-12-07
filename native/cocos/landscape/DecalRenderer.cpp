@@ -285,15 +285,6 @@ void DecalRenderer::updateView(const Vec3 &viewPosition) {
     }
 }
 
-void DecalRenderer::refreshInstances(const Vec3 &viewPosition) {
-    updateView(viewPosition);
-    for (const auto &entry : _nodes) {
-        for (const auto &draw : entry.second.draws) {
-            updateInstance(draw, entry.second.terrain);
-        }
-    }
-}
-
 void DecalRenderer::preparePasses(uint32_t stamp) {
     for (const auto &entry : _nodes) {
         for (const auto &draw : entry.second.draws) {
@@ -436,7 +427,12 @@ void DecalRenderer::refreshMaterials() {
     for (const auto &model : _pool) {
         model->setSubModelMaterial(0, _wireframe ? _wire.get() : _solid.get());
     }
-    refreshInstances(_viewPosition);
+    updateView(_viewPosition);
+    for (const auto &entry : _nodes) {
+        for (const auto &draw : entry.second.draws) {
+            updateInstance(draw, entry.second.terrain);
+        }
+    }
     compilePipelines();
 }
 

@@ -103,7 +103,7 @@ bool VTPageComposer::init(const LandscapeAsset &asset, LandscapeResidency &resid
     _decals = &decals;
     auto *device = Root::getInstance()->getDevice();
     const uint32_t side = atlasSize / config::VT_PAGE_RES;
-    if (!initTarget(device, atlasSize, compressed) || !initMaterial(asset, residency, materials, device, compressed, size()) ||
+    if (!initTarget(device, atlasSize, compressed) || !initMaterial(asset, residency, materials, device, compressed) ||
         !_decals->bindComposeMaterial(_composeMaterial, materials) || !initSourceTable(residency, device, side * side)) {
         return false;
     }
@@ -243,7 +243,7 @@ bool VTPageComposer::initTarget(gfx::Device *device, uint32_t atlasSize, bool co
     return textures.size() == 2 && textures[0] && textures[1] && framebuffer->getRenderPass();
 }
 
-bool VTPageComposer::initMaterial(const LandscapeAsset &asset, LandscapeResidency &residency, const MaterialLibrary &materials, gfx::Device *device, bool compressed, uint32_t targetSize) {
+bool VTPageComposer::initMaterial(const LandscapeAsset &asset, LandscapeResidency &residency, const MaterialLibrary &materials, gfx::Device *device, bool compressed) {
     const auto &data = asset.data();
     _composeMaterial = ccnew Material();
     IMaterialInfo info;
@@ -291,7 +291,7 @@ bool VTPageComposer::initMaterial(const LandscapeAsset &asset, LandscapeResidenc
     _composeMaterial->setPropertyVec4Array("materialParams", materials.materialParams());
     _composeMaterial->setPropertyVec4("terrainHeightParams", Vec4{data.heightScale, data.heightBias, 0, 0});
     _composeMaterial->setPropertyVec4("triplanarParams", Vec4{config::TRIPLANAR_START_NORMAL_Y, config::TRIPLANAR_FULL_NORMAL_Y, 0, TRIPLANAR_BLEND_SHARPNESS});
-    _composeMaterial->setPropertyVec4("vtLayout", Vec4{static_cast<float>(targetSize),
+    _composeMaterial->setPropertyVec4("vtLayout", Vec4{static_cast<float>(size()),
                                                 static_cast<float>(config::VT_PAGE_RES), static_cast<float>(config::VT_PAGE_BORDER),
                                                 device->getCapabilities().screenSpaceSignY * device->getCapabilities().clipSpaceSignY});
     return true;

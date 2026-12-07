@@ -296,7 +296,7 @@ bool LandscapeInstance::isVisible(const scene::Camera &camera) const {
 void LandscapeInstance::prepareRenderData() {
     const auto changes = _schedule->prepareRenderTree();
     _renderer->prepareRenderData(Root::getInstance()->getFrameCount(), _schedule->renderTree(), changes);
-    _schedule->finishUpdate();
+    _schedule->releaseUnused();
 }
 
 void LandscapeInstance::preparePasses(const scene::Camera &camera, const pipeline::PipelineSceneData &sceneData) {
@@ -467,7 +467,7 @@ void LandscapeInstance::drawDebugBounds() {
     static_assert(sizeof(colors) / sizeof(colors[0]) == config::MAX_LOD_LEVELS,
                   "Provide a debug color for every supported LOD level");
     const Mat4 &world = _node->getWorldMatrix();
-    _schedule->forEachVisibleNode(camera->getFrustum(), _node->getWorldPosition(), [&](const QuadNode &node, const LandscapeRegion &region) {
+    _schedule->renderTree().forEachVisibleNode(_asset->data(), camera->getFrustum(), _node->getWorldPosition(), [&](const QuadNode &node, const LandscapeRegion &region) {
         const float quadrantSize = region.size * 0.5F;
         const float nodeX = region.x;
         const float nodeZ = region.z;

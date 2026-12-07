@@ -221,7 +221,7 @@ test.each([false, true])('scheduling preserves delayed sources, cancellation, re
         preparing = true;
         const changes = schedule.prepareRenderTree();
         renderer.prepareRenderData(++frame, schedule.renderTree(), changes);
-        schedule.finishUpdate();
+        schedule.releaseUnused();
         preparing = false;
         const before = updates;
         for (let view = 0; view < 1 + extraCamera; ++view) {

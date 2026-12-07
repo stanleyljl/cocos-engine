@@ -46,7 +46,7 @@ VTCapacityQuery::VTCapacityQuery(const VTRenderer &renderer, const LandscapeResi
 : _renderer(renderer)
 , _residency(residency) {}
 
-bool VTCapacityQuery::canPrepare(const ccstd::vector<VTPageAddress> &pages, const ccstd::vector<NodeAddress> &sources, const ResourceRequirements &retained) {
+bool VTCapacityQuery::canPrepare(const ccstd::vector<VTPageAddress> &pages, const ccstd::vector<NodeAddress> &sources, const LandscapeResourceSet &retained) {
     const auto sharedSources = std::count_if(sources.begin(), sources.end(), [&](NodeAddress source) {
         return retained.sources.count(source) != 0;
     });
@@ -97,15 +97,15 @@ void VTPageTable::destroy() {
     _entries.clear();
     _freeSlots.clear();
     _size = 0;
-    _count = 0;
+    _nextSlot = 0;
 }
 
-bool VTPageTable::canFit(uint32_t count) const {
-    return requiredSize(count) != 0;
+bool VTPageTable::canFit(uint32_t slotCount) const {
+    return requiredSize(slotCount) != 0;
 }
 
-bool VTPageTable::ensureCapacity(uint32_t count) {
-    const uint32_t size = requiredSize(count);
+bool VTPageTable::ensureCapacity(uint32_t slotCount) {
+    const uint32_t size = requiredSize(slotCount);
     if (size == 0) {
         return false;
     }
@@ -124,7 +124,9 @@ bool VTPageTable::ensureCapacity(uint32_t count) {
         return false;
     }
     // Linear indices remain stable across growth; the shader uses textureSize.
-    resizeEntries(static_cast<size_t>(size) * size);
+    const size_t entryCount = static_cast<size_t>(size) * size;
+    CC_ASSERT(static_cast<size_t>(_nextSlot) * VTGridMapping::CELL_COUNT <= entryCount);
+    _entries.resize(entryCount);
     gfx::BufferTextureCopy copy;
     copy.texExtent = {size, size, 1};
     const uint8_t *bytes[]{reinterpret_cast<const uint8_t *>(_entries.data())};
@@ -140,21 +142,21 @@ uint32_t VTPageTable::allocate() {
         _freeSlots.pop_back();
         return slot;
     }
-    CC_ASSERT(static_cast<size_t>(_count + 1) * VTGridMapping::CELL_COUNT <= _entries.size());
-    return _count++;
+    CC_ASSERT(static_cast<size_t>(_nextSlot + 1) * VTGridMapping::CELL_COUNT <= _entries.size());
+    return _nextSlot++;
 }
 
 void VTPageTable::release(uint32_t slot) {
-    CC_ASSERT(slot < _count);
+    CC_ASSERT(slot < _nextSlot);
     _freeSlots.push_back(slot);
 }
 
-bool VTPageTable::update(uint32_t slot, const VTGridMapping &mapping, const VTRenderer &pages) {
-    CC_ASSERT(slot < _count);
+bool VTPageTable::update(uint32_t slot, const VTGridMapping &mapping, const VTRenderer &renderer) {
+    CC_ASSERT(slot < _nextSlot);
     std::array<uint8_t, VTGridMapping::CELL_COUNT> physicalSlots{};
     CC_ASSERT(mapping.pages.size() <= physicalSlots.size());
     for (size_t i = 0; i < mapping.pages.size(); ++i) {
-        const int physical = pages.resolve(mapping.pages[i]);
+        const int physical = renderer.resolve(mapping.pages[i]);
         CC_ASSERTF(physical >= 0, "[Landscape] exact VT page must be published before drawing");
         physicalSlots[i] = static_cast<uint8_t>(physical);
     }
@@ -186,14 +188,13 @@ void VTPageTable::upload(ccstd::vector<uint32_t> slots) {
     buffers.reserve(slots.size());
     constexpr uint32_t cells = VTGridMapping::CELL_COUNT;
     for (size_t i = 0; i < slots.size(); ++i) {
-        CC_ASSERT(slots[i] < _count);
+        CC_ASSERT(slots[i] < _nextSlot);
         const uint32_t first = slots[i] * cells;
         uint32_t width = cells;
         // Adjacent tables share one upload, but never cross a texture row.
-        while (i + 1 < slots.size() && slots[i + 1] == slots[i] + 1 &&
-               slots[i + 1] * cells / _size == first / _size) {
+        while (i + 1 < slots.size() && slots[i + 1] == slots[i] + 1 && slots[i + 1] * cells / _size == first / _size) {
             ++i;
-            CC_ASSERT(slots[i] < _count);
+            CC_ASSERT(slots[i] < _nextSlot);
             width += cells;
         }
         gfx::BufferTextureCopy copy;
@@ -205,22 +206,17 @@ void VTPageTable::upload(ccstd::vector<uint32_t> slots) {
     Root::getInstance()->getDevice()->copyBuffersToTexture(buffers.data(), _texture, copies.data(), static_cast<uint32_t>(copies.size()));
 }
 
-uint32_t VTPageTable::requiredSize(uint32_t count) const {
+uint32_t VTPageTable::requiredSize(uint32_t slotCount) const {
     constexpr uint32_t ENTRIES = VTGridMapping::CELL_COUNT;
     uint32_t size = std::max(256U, _size);
     auto *device = Root::getInstance()->getDevice();
-    while (static_cast<uint64_t>(size) * size < static_cast<uint64_t>(count) * ENTRIES) {
+    while (static_cast<uint64_t>(size) * size < static_cast<uint64_t>(slotCount) * ENTRIES) {
         size *= 2;
         if (size > device->getCapabilities().maxTextureSize) {
             return 0;
         }
     }
     return size <= device->getCapabilities().maxTextureSize ? size : 0;
-}
-
-void VTPageTable::resizeEntries(size_t count) {
-    CC_ASSERT(static_cast<size_t>(_count) * VTGridMapping::CELL_COUNT <= count);
-    _entries.resize(count);
 }
 
 VTRenderer::VTRenderer() = default;
@@ -234,14 +230,31 @@ bool VTRenderer::init(const LandscapeAsset &asset, LandscapeResidency &residency
         return false;
     }
     const bool compressed = VTPageCompressor::supported();
-    if (!initResources(asset, residency, materials, decals, atlasSize, compressed)) {
+    _composer = std::make_unique<VTPageComposer>();
+    _mipGenerator = std::make_unique<VTPageMipGenerator>();
+    const uint32_t side = atlasSize / config::VT_PAGE_RES;
+    if (!initPages(asset, side * side) || !_pageTable.ensureCapacity(1) ||
+        !_composer->init(asset, residency, materials, decals, atlasSize, compressed) || !_mipGenerator->init(*_composer, compressed)) {
         destroy();
-        if (!compressed || !initResources(asset, residency, materials, decals, atlasSize, false)) {
+        return false;
+    }
+    if (compressed) {
+        _compressor = std::make_unique<VTPageCompressor>();
+        if (!_compressor->init(Root::getInstance()->getDevice(), *_composer->target(), atlasSize)) {
             destroy();
             return false;
         }
-        CC_LOG_WARNING("[Landscape] ASTC 4x4 initialization failed; using RGBA8 VT atlas");
     }
+    auto *device = Root::getInstance()->getDevice();
+    gfx::SamplerInfo sampler;
+    sampler.minFilter = gfx::Filter::LINEAR;
+    sampler.magFilter = gfx::Filter::LINEAR;
+    sampler.mipFilter = gfx::Filter::LINEAR;
+    sampler.maxAnisotropy = config::VT_MAX_ANISOTROPY;
+    sampler.addressU = gfx::Address::CLAMP;
+    sampler.addressV = gfx::Address::CLAMP;
+    sampler.addressW = gfx::Address::CLAMP;
+    _sampler = device->getSampler(sampler);
     _residency = &residency;
     if (!validateRootCapacity()) {
         CC_LOG_ERROR("[Landscape] Device capacity cannot compose sector roots");
@@ -351,7 +364,7 @@ bool VTRenderer::update(uint32_t budget) {
         }
     }
     // Keep this batch pinned through Residency.update() and GPU submission.
-    renderPages(*_residency, pages, budget);
+    renderPages(pages, budget);
     return true;
 }
 
@@ -397,7 +410,7 @@ bool VTRenderer::applyRequests() {
     return true;
 }
 
-uint32_t VTRenderer::renderPages(LandscapeResidency &residency, const ccstd::vector<VTPageAddress> &pages, uint32_t maxPages) {
+uint32_t VTRenderer::renderPages(const ccstd::vector<VTPageAddress> &pages, uint32_t maxPages) {
     if (maxPages == 0) {
         return 0;
     }
@@ -412,7 +425,7 @@ uint32_t VTRenderer::renderPages(LandscapeResidency &residency, const ccstd::vec
         }
         VTPageInstance instance;
         const auto inputs = selectSources(page.address, getRefineFarDetail(), getTriplanarEnabled());
-        if (!_composer->prepareInputs(slot, region(page.address), inputs, residency, instance)) {
+        if (!_composer->prepareInputs(slot, region(page.address), inputs, *_residency, instance)) {
             continue;
         }
         _batch.push_back(instance);
@@ -484,7 +497,8 @@ void VTRenderer::invalidate(LandscapeRegion changed) {
 }
 
 bool VTRenderer::ready() const {
-    return !_requestsDirty && !_reservedSlots.empty() && std::all_of(_reservedSlots.begin(), _reservedSlots.end(), [this](uint32_t slot) { return _pages[slot].state == PageState::READY; });
+    return !_requestsDirty && !_reservedSlots.empty() &&
+        std::all_of(_reservedSlots.begin(), _reservedSlots.end(), [this](uint32_t slot) { return _pages[slot].state == PageState::READY; });
 }
 
 bool VTRenderer::needsComposition(VTPageAddress address) const {
@@ -597,29 +611,6 @@ void VTRenderer::publish(uint32_t slot) {
     auto &page = _pages[slot];
     assert(page.lastReserved == _reservation && page.needsComposition());
     page.state = PageState::READY;
-}
-
-bool VTRenderer::initResources(const LandscapeAsset &asset, LandscapeResidency &residency, const MaterialLibrary &materials, DecalRenderer &decals, uint32_t atlasSize, bool compressed) {
-    _composer = std::make_unique<VTPageComposer>();
-    _mipGenerator = std::make_unique<VTPageMipGenerator>();
-    const uint32_t side = atlasSize / config::VT_PAGE_RES;
-    if (!initPages(asset, side * side) || !_pageTable.ensureCapacity(1) ||
-        !_composer->init(asset, residency, materials, decals, atlasSize, compressed) || !_mipGenerator->init(*_composer, compressed)) {
-        return false;
-    }
-    if (compressed) {
-        _compressor = std::make_unique<VTPageCompressor>();
-        if (!_compressor->init(Root::getInstance()->getDevice(), *_composer->target(), atlasSize)) {
-            return false;
-        }
-    }
-    auto *device = Root::getInstance()->getDevice();
-    gfx::SamplerInfo sampler;
-    sampler.minFilter = sampler.magFilter = sampler.mipFilter = gfx::Filter::LINEAR;
-    sampler.maxAnisotropy = config::VT_MAX_ANISOTROPY;
-    sampler.addressU = sampler.addressV = sampler.addressW = gfx::Address::CLAMP;
-    _sampler = device->getSampler(sampler);
-    return true;
 }
 
 int VTRenderer::allocate(VTPageAddress address) {

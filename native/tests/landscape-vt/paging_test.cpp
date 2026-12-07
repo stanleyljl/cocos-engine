@@ -3,7 +3,13 @@
 #include "landscape/Quadtree.h"
 #include "landscape/Residency.h"
 #include "landscape/VTPageStages.h"
+#include <memory>
+#include "base/std/container/set.h"
+// Prepare CPU page-table storage without adding a test-only runtime interface.
+// Include dependencies first so the access override is limited to VTRenderer.h.
+#define private public
 #include "landscape/VTRenderer.h"
+#undef private
 #include "base/Log.h"
 #include "base/StringUtil.h"
 #include "base/std/container/unordered_map.h"
@@ -206,10 +212,6 @@ private:
 
 };
 
-class VTPageTableFixture final : public VTPageTable {
-public:
-    using VTPageTable::resizeEntries;
-};
 } // namespace
 
 void require(bool condition, const char *message) {
@@ -1726,8 +1728,8 @@ void testPageTableUpdatesAndReuse() {
     }
     require(pages.reserve(mapping.pages), "All 256 physical pages must fit");
     publishPages(pages, pages.reservedSlots());
-    VTPageTableFixture table;
-    table.resizeEntries(4 * VTGridMapping::CELL_COUNT);
+    VTPageTable table;
+    table._entries.resize(4 * VTGridMapping::CELL_COUNT);
     const auto first = table.allocate();
     const auto second = table.allocate();
     require(first == 0 && second == 1, "Page table allocations must be consecutive");
@@ -1744,7 +1746,7 @@ void testPageTableUpdatesAndReuse() {
     require(table.allocate() == first, "Released grid mapping slot must be reused");
     require(table.update(first, mapping, pages), "Reused mapping slot was not written");
     table.destroy();
-    table.resizeEntries(1 * VTGridMapping::CELL_COUNT);
+    table._entries.resize(1 * VTGridMapping::CELL_COUNT);
     require(table.allocate() == 0, "Page table destroy must reset slot allocation");
 }
 

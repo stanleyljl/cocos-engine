@@ -229,7 +229,7 @@ VTRenderer::~VTRenderer() = default;
 VTCapacityQuery::VTCapacityQuery(const VTRenderer &renderer, const LandscapeResidency &residency)
 : _renderer(renderer)
 , _residency(residency) {}
-bool VTCapacityQuery::canPrepare(const ccstd::vector<VTPageAddress> &pages, const ccstd::vector<NodeAddress> &sources, const ResourceRequirements &retained) {
+bool VTCapacityQuery::canPrepare(const ccstd::vector<VTPageAddress> &pages, const ccstd::vector<NodeAddress> &sources, const LandscapeResourceSet &retained) {
     ccstd::vector<VTPageAddress> allPages(retained.pages.begin(), retained.pages.end());
     ccstd::vector<NodeAddress> allSources(retained.sources.begin(), retained.sources.end());
     for (const auto page : pages) {
@@ -294,7 +294,7 @@ bool VTRenderer::update(uint32_t budget) {
     if (!ready() && !backend.pages.empty() && residency.canRequest({input})) {
         residency.request(input);
         _sourceRequests.push_back(input);
-        renderPages(residency, backend.pages, budget);
+        renderPages(backend.pages, budget);
     }
     return true;
 }
@@ -314,9 +314,9 @@ VTPageSources VTRenderer::selectSources(VTPageAddress, bool, bool) const {
     result.normals.fill(result.splat);
     return result;
 }
-uint32_t VTRenderer::renderPages(LandscapeResidency &residency, const ccstd::vector<VTPageAddress> &pages, uint32_t budget) {
+uint32_t VTRenderer::renderPages(const ccstd::vector<VTPageAddress> &pages, uint32_t budget) {
     require(backend.preparing, "Tick recorded VT composition");
-    if (residency.resolve({2, 0, 0}).layer < 0) {
+    if (_residency->resolve({2, 0, 0}).layer < 0) {
         return 0;
     }
     budget = std::min(budget, backend.compositions);
@@ -604,7 +604,7 @@ int main(int argc, char **argv) {
         backend.preparing = true;
         const auto changes = schedule.prepareRenderTree();
         renderer.prepareRenderData(++frame, schedule.renderTree(), changes);
-        schedule.finishUpdate();
+        schedule.releaseUnused();
         backend.preparing = false;
         const auto updates = backend.updates;
         for (uint32_t view = 0; view < 1U + static_cast<uint32_t>(extraCamera); ++view) {

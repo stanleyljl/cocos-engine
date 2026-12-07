@@ -82,7 +82,7 @@ private:
     static_assert(sizeof(SourceRow) == config::VT_NORMAL_SOURCE_COUNT * 4 * sizeof(float), "Source rows must match RGBA32F texels");
 
     bool initTarget(gfx::Device *device, uint32_t atlasSize, bool compressed);
-    bool initMaterial(const LandscapeAsset &asset, LandscapeResidency &residency, const MaterialLibrary &materials, gfx::Device *device, bool compressed, uint32_t targetSize);
+    bool initMaterial(const LandscapeAsset &asset, LandscapeResidency &residency, const MaterialLibrary &materials, gfx::Device *device, bool compressed);
     bool initSourceTable(LandscapeResidency &residency, gfx::Device *device, uint32_t pageCount);
     bool initDrawResources(gfx::Device *device);
     bool initRenderPass(gfx::Device *device, bool compressed);

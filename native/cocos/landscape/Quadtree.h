@@ -115,7 +115,7 @@ public:
     void forEachRenderableNode(const std::function<void(const Node &)> &visit) const;
     // Visits renderable leaves whose geometry bounds intersect the frustum, in traversal order.
     // Passes each leaf's geometry and terrain-local region; internal nodes are only used for pruning.
-    void forEachVisibleNode(const TargetTree &target, const geometry::Frustum &frustum, const Vec3 &origin, const std::function<void(const QuadNode &, const LandscapeRegion &)> &visit) const;
+    void forEachVisibleNode(const LandscapeData &data, const geometry::Frustum &frustum, const Vec3 &origin, const std::function<void(const QuadNode &, const LandscapeRegion &)> &visit) const;
 
 private:
     // Diagnose each committed selection regardless of frustum visibility.

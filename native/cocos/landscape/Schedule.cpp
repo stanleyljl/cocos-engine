@@ -49,7 +49,7 @@ RenderTree::Changes LandscapeSchedule::prepareRenderTree() {
     return changes;
 }
 
-void LandscapeSchedule::finishUpdate() {
+void LandscapeSchedule::releaseUnused() {
     // Retire resources only after models stop referring to the previous snapshot.
     bool released = false;
     for (auto it = _nodes.begin(); it != _nodes.end();) {
@@ -136,15 +136,14 @@ bool LandscapeSchedule::prepareRequests() {
     auto capacity = _vtRenderer.capacityQuery();
     for (const auto address : requests()) {
         const auto found = _nodes.find(address.key());
-        if (found != _nodes.end() && !found->second.pending.pages.empty()) {
-            continue;
-        }
         const auto *current = queryMapping(address);
-        if (!rootsReady && (current || address.level != data.maxTileLevel)) {
+        const bool hasPending = found != _nodes.end() && !found->second.pending.pages.empty();
+        const bool needsRootMapping = !current && address.level == data.maxTileLevel;
+        if (hasPending || (!rootsReady && !needsRootMapping)) {
             continue;
         }
         VTGridMapping pending;
-        if (!current && address.level == data.maxTileLevel) {
+        if (needsRootMapping) {
             pending.pages = {{layout.rootLevel(), address.x, address.z}};
         } else {
             const auto &geometry = _targetTree->find(address)->geometry;
@@ -154,11 +153,8 @@ bool LandscapeSchedule::prepareRequests() {
             continue;
         }
         const auto mappingCount = static_cast<uint32_t>(_nodes.size()) + (found == _nodes.end() ? 1U : 0U);
-        if (!_vtRenderer.pageTable().canFit(mappingCount)) {
-            continue;
-        }
         const auto source = address.ancestor(std::max(address.level, data.minTileLevel));
-        if (!capacity.canPrepare(pending.pages, {source}, resources)) {
+        if (!_vtRenderer.pageTable().canFit(mappingCount) || !capacity.canPrepare(pending.pages, {source}, resources)) {
             continue;
         }
         appendResources(resources, address, pending);
@@ -170,8 +166,8 @@ bool LandscapeSchedule::prepareRequests() {
     return true;
 }
 
-ResourceRequirements LandscapeSchedule::collectResources() const {
-    ResourceRequirements resources;
+LandscapeResourceSet LandscapeSchedule::collectResources() const {
+    LandscapeResourceSet resources;
     for (const auto &entry : _nodes) {
         appendResources(resources, entry.second.address, entry.second.current);
         appendResources(resources, entry.second.address, entry.second.pending);
@@ -179,7 +175,7 @@ ResourceRequirements LandscapeSchedule::collectResources() const {
     return resources;
 }
 
-void LandscapeSchedule::appendResources(ResourceRequirements &resources, NodeAddress address, const VTGridMapping &mapping) const {
+void LandscapeSchedule::appendResources(LandscapeResourceSet &resources, NodeAddress address, const VTGridMapping &mapping) const {
     if (mapping.pages.empty()) {
         return;
     }
@@ -234,10 +230,6 @@ bool LandscapeSchedule::prepareResources() {
         published = true;
     }
     return published;
-}
-
-void LandscapeSchedule::forEachVisibleNode(const geometry::Frustum &frustum, const Vec3 &origin, const std::function<void(const QuadNode &, const LandscapeRegion &)> &visit) const {
-    _renderTree->forEachVisibleNode(*_targetTree, frustum, origin, visit);
 }
 
 } // namespace cc::landscape
