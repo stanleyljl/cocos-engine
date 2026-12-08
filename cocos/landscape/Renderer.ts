@@ -104,14 +104,11 @@ export class LandscapeRenderer {
         const heightUnorm = (device.getFormatFeatures(Format.R16_UNORM) & filtered) === filtered;
         this._solid = createLandscapeMaterial(false, heightUnorm);
         this._wire = createLandscapeMaterial(true, heightUnorm);
-        if (!this._solid.passes.length || !this._wire.passes.length || !this._decals.init(node, scene, heightUnorm)
+        if (!this._solid.passes.length || !this._wire.passes.length || !this._decals.init(node, scene, asset, heightUnorm, side * side)
             || !this._residency.init(device, asset, layers, heightUnorm)) {
             return false;
         }
         if (!await this._materials.init(device, asset) || generation !== this._generation) {
-            return false;
-        }
-        if (!this._decals.setAsset(asset, device, side * side)) {
             return false;
         }
         this._vt = new VTRenderer();

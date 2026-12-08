@@ -143,7 +143,7 @@ bool LandscapeRenderer::init(Node *node, scene::RenderScene *scene, LandscapeAss
     _materialSolid = createLandscapeMaterial(false, _heightUnorm);
     _materialWire = createLandscapeMaterial(true, _heightUnorm);
     _decals = std::make_unique<DecalRenderer>();
-    const bool decalsReady = _decals->init(node, scene, _heightUnorm);
+    const bool decalsReady = _decals->init(node, scene, asset, _heightUnorm, side * side);
     if (_mesh == nullptr || !decalsReady || _materialSolid == nullptr || _materialWire == nullptr) {
         destroy();
         return false;
@@ -168,9 +168,6 @@ bool LandscapeRenderer::init(Node *node, scene::RenderScene *scene, LandscapeAss
     }
     _materialLibrary = std::make_unique<MaterialLibrary>();
     if (!_materialLibrary->init(device, *asset)) {
-        return false;
-    }
-    if (!_decals->setAsset(asset, device, side * side)) {
         return false;
     }
     _vtRenderer = std::make_unique<VTRenderer>();
@@ -400,11 +397,11 @@ uint32_t LandscapeRenderer::addDecal(float x, float z, float size, uint32_t laye
 }
 
 bool LandscapeRenderer::removeDecal(uint32_t id) {
-    LandscapeRegion region;
-    if (!_decals->removeDecal(id, region)) {
+    const auto region = _decals->removeDecal(id);
+    if (!region) {
         return false;
     }
-    _vtRenderer->invalidate(region);
+    _vtRenderer->invalidate(*region);
     return true;
 }
 

@@ -25,6 +25,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include "base/Ptr.h"
 #include "base/std/container/unordered_map.h"
 #include "base/std/container/vector.h"
@@ -42,7 +43,6 @@ namespace geometry {
 class Frustum;
 } // namespace geometry
 namespace gfx {
-class Device;
 class Texture;
 } // namespace gfx
 namespace scene {
@@ -67,13 +67,13 @@ public:
     ~DecalRenderer();
     DecalRenderer(const DecalRenderer &) = delete;
     DecalRenderer &operator=(const DecalRenderer &) = delete;
-    bool init(Node *node, scene::RenderScene *scene, bool heightUnorm);
-    bool setAsset(LandscapeAsset *asset, gfx::Device *device, uint32_t pageCount);
+    bool init(Node *node, scene::RenderScene *scene, LandscapeAsset *asset, bool heightUnorm, uint32_t pageCount);
 
     // Runtime decals.
     // IDs belong to the current asset load; zero reports failure.
     uint32_t addDecal(const LandscapeAsset::Decal &decal);
-    bool removeDecal(uint32_t id, LandscapeRegion &region);
+    // Returns the region requiring VT refresh, or nullopt if the ID cannot be removed.
+    std::optional<LandscapeRegion> removeDecal(uint32_t id);
 
     // Displaced geometry and visibility.
     // Committed terrain changes update only the affected node's bindings.
@@ -127,7 +127,8 @@ private:
     // Instances and models.
     void initializeInstance(Instance &instance);
     void appendDecal(NodeDraws &node, uint32_t decal);
-    void updateBinding(const Draw &draw, const TerrainNode &node, bool boundsChanged);
+    void updateBinding(const Draw &draw, const TerrainNode &node);
+    void updateBounds(const Draw &draw, const TerrainNode &node);
     void updateInstance(const Draw &draw, const TerrainNode &node);
     IntrusivePtr<scene::Model> createModel();
     void recycle(Draw &draw);

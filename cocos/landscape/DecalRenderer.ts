@@ -4,7 +4,7 @@ import { RenderingSubMesh } from '../asset/assets/rendering-sub-mesh';
 import { Frustum, intersect } from '../core/geometry';
 import { Vec3, Vec4 } from '../core/math';
 import { director } from '../game/director';
-import { BufferTextureCopy, CullMode, Device, Format, Texture, TextureInfo, TextureType, TextureUsageBit } from '../gfx';
+import { BufferTextureCopy, CullMode, Format, Texture, TextureInfo, TextureType, TextureUsageBit } from '../gfx';
 import { Model } from '../render-scene/scene/model';
 import { Pass } from '../render-scene/core/pass';
 import { RenderScene } from '../render-scene/core/render-scene';
@@ -93,9 +93,11 @@ export class DecalRenderer {
     private _receiveShadow = true;
     private _regionsDirty = true;
 
-    public init (node: Node, scene: RenderScene, heightUnorm: boolean): boolean {
+    public init (node: Node, scene: RenderScene, asset: LandscapeAsset, heightUnorm: boolean, pageCount: number): boolean {
+        const device = director.root!.device;
         this._node = node;
         this._scene = scene;
+        this._asset = asset;
         const createMaterial = (wireframe: boolean): Material => {
             const material = new Material();
             material.initialize({
@@ -107,27 +109,15 @@ export class DecalRenderer {
         };
         this._solid = createMaterial(false);
         this._wire = createMaterial(true);
-        this._mesh = GridMesh.create(director.root!.device, 16);
+        this._mesh = GridMesh.create(device, 16);
         if (!this._solid.passes.length || !this._wire.passes.length) {
             return false;
         }
         this._pool.push(this.createModel());
         this.compilePipelines();
-        return true;
-    }
-
-    public setAsset (asset: LandscapeAsset, device: Device, pageCount: number): boolean {
-        this._asset = asset;
-        for (const key of this._nodes.keys()) {
-            this.removeNode(key);
-        }
-        this._instances.length = 0;
-        this._nextDecalId = 1;
         for (const decal of asset.decals()) {
             this._instances.push(this.initializeInstance(decal, 0));
         }
-        this._regionsDirty = true;
-        this._pageIndexTexture?.destroy();
         this._pageIndexTexture = device.createTexture(new TextureInfo(TextureType.TEX2D, TextureUsageBit.SAMPLED | TextureUsageBit.TRANSFER_DST, Format.RGBA8, config.DECAL_INSTANCE_MAX / 2, pageCount));
         this._pageIndexData = new Uint8Array(pageCount * config.DECAL_INSTANCE_MAX * 2);
         return !!this._pageIndexTexture;
@@ -201,9 +191,14 @@ export class DecalRenderer {
                 }
             });
         } else {
-            const changed = entry.terrain.minY !== node.minY || entry.terrain.maxY !== node.maxY;
+            const boundsChanged = entry.terrain.minY !== node.minY || entry.terrain.maxY !== node.maxY;
             entry.terrain = node;
-            entry.draws.forEach((draw) => this.updateBinding(draw, node, changed));
+            entry.draws.forEach((draw) => {
+                this.updateBinding(draw, node);
+                if (boundsChanged) {
+                    this.updateBounds(draw, node);
+                }
+            });
         }
     }
 
@@ -378,7 +373,6 @@ export class DecalRenderer {
             model.setSubModelMaterial(0, this._wireframe ? this._wire! : this._solid!);
             bindLandscapeModelTextures(model);
         });
-        this.updateView(this._viewPosition);
         for (const entry of this._nodes.values()) {
             entry.draws.forEach((draw) => this.updateInstance(draw, entry.terrain));
         }
@@ -449,19 +443,21 @@ export class DecalRenderer {
         node.draws.sort((a, b) => a.decal - b.decal);
     }
 
-    private updateBinding (draw: Draw, node: TerrainNode, boundsChanged: boolean): void {
+    private updateBinding (draw: Draw, node: TerrainNode): void {
         setLandscapeInstanceAttribute(draw.model, this._scratch, 'a_gridInst', node.gridParams.grid);
         setLandscapeInstanceAttribute(draw.model, this._scratch, 'a_tileInst', node.gridParams.tile);
         setLandscapeInstanceAttribute(draw.model, this._scratch, 'a_mappingInst', node.gridParams.mapping);
-        if (boundsChanged) {
-            const lift = this._asset.decalLayers()[this._instances[draw.decal].decal.layer].heightScale;
-            draw.model.createBoundingShape(new Vec3(draw.grid.x, node.minY, draw.grid.y), new Vec3(draw.grid.x + draw.grid.z, node.maxY + lift, draw.grid.y + draw.grid.w));
-            draw.model.updateWorldBound();
-        }
+    }
+
+    private updateBounds (draw: Draw, node: TerrainNode): void {
+        const lift = this._asset.decalLayers()[this._instances[draw.decal].decal.layer].heightScale;
+        draw.model.createBoundingShape(new Vec3(draw.grid.x, node.minY, draw.grid.y), new Vec3(draw.grid.x + draw.grid.z, node.maxY + lift, draw.grid.y + draw.grid.w));
+        draw.model.updateWorldBound();
     }
 
     private updateInstance (draw: Draw, node: TerrainNode): void {
-        this.updateBinding(draw, node, true);
+        this.updateBinding(draw, node);
+        this.updateBounds(draw, node);
         const instance = this._instances[draw.decal];
         const d = instance.decal;
         const layer = this._asset.decalLayers()[d.layer];

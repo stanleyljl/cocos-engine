@@ -94,41 +94,28 @@ DecalRenderer::~DecalRenderer() {
     }
 }
 
-bool DecalRenderer::init(Node *node, scene::RenderScene *scene, bool heightUnorm) {
+bool DecalRenderer::init(Node *node, scene::RenderScene *scene, LandscapeAsset *asset, bool heightUnorm, uint32_t pageCount) {
+    auto *device = Root::getInstance()->getDevice();
     _node = node;
     _scene = scene;
+    _asset = asset;
     _solid = createDecalMaterial(false, heightUnorm);
     _wire = createDecalMaterial(true, heightUnorm);
-    _mesh = GridMesh::create(Root::getInstance()->getDevice(), 16);
+    _mesh = GridMesh::create(device, 16);
     _scratch = Float32Array(4);
-    if (!_mesh || !_solid || !_wire ||
-        !_solid->getPasses() || _solid->getPasses()->empty() ||
-        !_wire->getPasses() || _wire->getPasses()->empty()) {
+    if (!_mesh || !_solid || !_wire || !_solid->getPasses() || _solid->getPasses()->empty() || !_wire->getPasses() || _wire->getPasses()->empty()) {
         return false;
     }
     // Prepare model shader variants and the instanced pipeline before the first decal appears.
     // The disabled model stays in the pool for the first real draw.
     _pool.push_back(createModel());
     compilePipelines();
-    return true;
-}
 
-bool DecalRenderer::setAsset(LandscapeAsset *asset, gfx::Device *device, uint32_t pageCount) {
-    _asset = asset;
-    for (auto &entry : _nodes) {
-        for (auto &draw : entry.second.draws) {
-            recycle(draw);
-        }
-    }
-    _nodes.clear();
-    _instances.clear();
-    _nextDecalId = 1;
     for (const auto &decal : asset->decals()) {
         auto &instance = _instances.emplace_back();
         instance.decal = decal;
         initializeInstance(instance);
     }
-    _regionsDirty = true;
     gfx::TextureInfo info;
     info.type = gfx::TextureType::TEX2D;
     info.usage = gfx::TextureUsageBit::SAMPLED | gfx::TextureUsageBit::TRANSFER_DST;
@@ -147,8 +134,7 @@ uint32_t DecalRenderer::addDecal(const LandscapeAsset::Decal &decal) {
     }
     const auto &data = _asset->data();
     if (decal.layer >= _asset->decalLayers().size() || decal.size <= 0.0F || decal.size > 64.0F ||
-        decal.x < 0.0F || decal.z < 0.0F ||
-        decal.x + decal.size > data.width() || decal.z + decal.size > data.depth()) {
+        decal.x < 0.0F || decal.z < 0.0F || decal.x + decal.size > data.width() || decal.z + decal.size > data.depth()) {
         return 0;
     }
     auto &instance = _instances.emplace_back();
@@ -160,17 +146,17 @@ uint32_t DecalRenderer::addDecal(const LandscapeAsset::Decal &decal) {
     return _nextDecalId++;
 }
 
-bool DecalRenderer::removeDecal(uint32_t id, LandscapeRegion &region) {
+std::optional<LandscapeRegion> DecalRenderer::removeDecal(uint32_t id) {
     if (id == 0) {
-        return false;
+        return std::nullopt;
     }
     const auto it = std::find_if(_instances.begin(), _instances.end(), [id](const Instance &instance) {
         return instance.id == id;
     });
     if (it == _instances.end()) {
-        return false;
+        return std::nullopt;
     }
-    region = {it->decal.x, it->decal.z, it->decal.size};
+    const LandscapeRegion region{it->decal.x, it->decal.z, it->decal.size};
     const auto index = static_cast<uint32_t>(it - _instances.begin());
     for (auto &entry : _nodes) {
         auto &draws = entry.second.draws;
@@ -188,7 +174,7 @@ bool DecalRenderer::removeDecal(uint32_t id, LandscapeRegion &region) {
     }
     _instances.erase(it);
     _regionsDirty = true;
-    return true;
+    return region;
 }
 
 void DecalRenderer::updateNode(const TerrainNode &node) {
@@ -204,7 +190,10 @@ void DecalRenderer::updateNode(const TerrainNode &node) {
         }
     } else {
         for (const auto &draw : entry.draws) {
-            updateBinding(draw, node, boundsChanged);
+            updateBinding(draw, node);
+            if (boundsChanged) {
+                updateBounds(draw, node);
+            }
         }
     }
 }
@@ -427,7 +416,6 @@ void DecalRenderer::refreshMaterials() {
     for (const auto &model : _pool) {
         model->setSubModelMaterial(0, _wireframe ? _wire.get() : _solid.get());
     }
-    updateView(_viewPosition);
     for (const auto &entry : _nodes) {
         for (const auto &draw : entry.second.draws) {
             updateInstance(draw, entry.second.terrain);
@@ -519,21 +507,23 @@ void DecalRenderer::appendDecal(NodeDraws &node, uint32_t decal) {
                        [](const Draw &a, const Draw &b) { return a.decal < b.decal; });
 }
 
-void DecalRenderer::updateBinding(const Draw &draw, const TerrainNode &node, bool boundsChanged) {
+void DecalRenderer::updateBinding(const Draw &draw, const TerrainNode &node) {
     setLandscapeInstanceAttribute(draw.model, _scratch, "a_gridInst", node.gridParams.grid);
     setLandscapeInstanceAttribute(draw.model, _scratch, "a_tileInst", node.gridParams.tile);
     setLandscapeInstanceAttribute(draw.model, _scratch, "a_mappingInst", node.gridParams.mapping);
-    if (boundsChanged) {
-        const auto &d = _instances[draw.decal].decal;
-        const float lift = _asset->decalLayers()[d.layer].heightScale;
-        draw.model->createBoundingShape(Vec3{draw.grid.x, node.minY, draw.grid.y},
-                                       Vec3{draw.grid.x + draw.grid.z, node.maxY + lift, draw.grid.y + draw.grid.w});
-        draw.model->updateWorldBound();
-    }
+}
+
+void DecalRenderer::updateBounds(const Draw &draw, const TerrainNode &node) {
+    const auto &d = _instances[draw.decal].decal;
+    const float lift = _asset->decalLayers()[d.layer].heightScale;
+    draw.model->createBoundingShape(Vec3{draw.grid.x, node.minY, draw.grid.y},
+                                   Vec3{draw.grid.x + draw.grid.z, node.maxY + lift, draw.grid.y + draw.grid.w});
+    draw.model->updateWorldBound();
 }
 
 void DecalRenderer::updateInstance(const Draw &draw, const TerrainNode &node) {
-    updateBinding(draw, node, true);
+    updateBinding(draw, node);
+    updateBounds(draw, node);
     const auto &d = _instances[draw.decal].decal;
     const auto &layer = _asset->decalLayers()[d.layer];
     setLandscapeInstanceAttribute(draw.model, _scratch, "a_decalRegion", Vec4{d.x, d.z, d.size, static_cast<float>(d.layer)});
