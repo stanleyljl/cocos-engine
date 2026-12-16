@@ -28,12 +28,20 @@ try {
   const region = gl.getAttribLocation(p,'a_vtRegion');
   const ubo = gl.createBuffer(); gl.bindBufferBase(gl.UNIFORM_BUFFER,0,ubo);
   gl.uniformBlockBinding(p,gl.getUniformBlockIndex(p,'Constants'),0);
-  const constants = new Float32Array(2328);
+  // All compose constants are vec4s or vec4 arrays in std140 order.
+  const offsets = {};
+  let floats = 0;
+  for(const member of effect.shaders[0].blocks.find(b=>b.name==='Constants').members){
+    offsets[member.name] = floats;
+    floats += member.count * 4;
+  }
+  const constants = new Float32Array(floats);
+  let pageDecalCount = 0;
   const blockBytes = gl.getActiveUniformBlockParameter(p, gl.getUniformBlockIndex(p, 'Constants'), gl.UNIFORM_BLOCK_DATA_SIZE);
   if (blockBytes !== constants.byteLength || blockBytes > 16384) throw new Error('Unexpected compose uniform block size: ' + blockBytes);
-  constants.set([1,1,0,1],0);
-  constants.set([1,1,0,0],132);
-  constants.set([1,3,2,0],136);
+  constants.set([1,0,0,1],offsets.vtLayout);
+  constants.set([1,1,0,0],offsets.globalColorParams);
+  constants.set([1,3,2,0],offsets.heightBlendParams);
   const tex = (name,unit,target) => {
     gl.activeTexture(gl.TEXTURE0+unit); const t=gl.createTexture(); gl.bindTexture(target,t);
     gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,gl.NEAREST); gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
@@ -62,8 +70,8 @@ try {
   gl.viewport(0,0,1,1);
   const pack=([a,b,w,hole=0])=>a|(b<<5)|(w<<10)|(hole<<15);
   const render=(pairs,{strength=1,scale=1,x=.5,y=.5,span=1,atlasCount=1,slot=0,sourceX=0,sourceY=0,sourceSize=1,sourceLayer=0,influence=1}={})=>{
-    constants[0]=atlasCount;gl.viewport(0,0,atlasCount,atlasCount);
-    gl.vertexAttrib4f(gl.getAttribLocation(p,'a_vtPage'),slot,constants[2196],0,0);
+    constants[offsets.vtLayout]=atlasCount;gl.viewport(0,0,atlasCount,atlasCount);
+    gl.vertexAttrib4f(gl.getAttribLocation(p,'a_vtPage'),slot,pageDecalCount,0,0);
     gl.vertexAttrib4f(gl.getAttribLocation(p,'a_vtSource'),sourceX,sourceY,sourceSize * 128,sourceLayer);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY,splat);
     // Embed the test cell in a production-size tile; extend its outer corners.
@@ -76,9 +84,9 @@ try {
     }
     gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.R16UI,129,129,1,0,gl.RED_INTEGER,gl.UNSIGNED_SHORT,samples);
     for (let i = 0; i < 32; i++) {
-      constants.set([scale, Array.isArray(influence) ? influence[i % influence.length] : influence, 0, 0], 4 + i * 4);
+      constants.set([scale, Array.isArray(influence) ? influence[i % influence.length] : influence, 0, 0], offsets.materialParams + i * 4);
     }
-    constants[136]=strength;
+    constants[offsets.heightBlendParams]=strength;
     gl.bindBuffer(gl.UNIFORM_BUFFER,ubo);
     gl.bufferData(gl.UNIFORM_BUFFER,constants,gl.DYNAMIC_DRAW);
     gl.vertexAttrib4f(region,x-span*.5,y-span*.5,span,0); gl.drawArrays(gl.TRIANGLES,0,6);
@@ -149,7 +157,7 @@ try {
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, biomeTexture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([...color, alpha]));
-    constants[134] = strength;
+    constants[offsets.globalColorParams+2] = strength;
   };
   const biomeBase = render(repeat([0, 0, 0]));
   const modulation = [160, 112, 96];
@@ -198,8 +206,8 @@ try {
   setBiomeColor([128, 128, 128], 0);
 
   const plain=render(repeat([0,0,0]));
-  constants.set([0,0,1,0],148);
-  constants[2196]=1;
+  constants.set([0,0,1,0],offsets.decalRegions);
+  pageDecalCount=1;
   const overlay=render(repeat([0,0,0]));
   close(overlay.slice(0,3),plain.slice(0,3).map((v,i)=>v*(1-128/255)+[50,25,10][i]),'premultiplied decal color');
   close([overlay[7],overlay[3]],[plain[7]*(1-128/255)+128*128/255,plain[3]*(1-128/255)+255*128/255],'decal roughness/AO');
@@ -209,14 +217,14 @@ try {
   checks++;
 
   // Ground-color modulation must retain the underlying material's hue.
-  constants[2200]=1;
+  constants[offsets.decalLayerParams]=1;
   const modulated=render(repeat([0,0,0]));
   close(modulated.slice(0,3),plain.slice(0,3).map((v,i)=>v*(1-128/255+[50,25,10][i]/255)),'imprint preserves ground color');
-  constants[2200]=0;
+  constants[offsets.decalLayerParams]=0;
   // A constant one-texel coverage map must not limit repeated material detail.
   {
-  constants[2201]=2;
-  constants[2202]=3; // material IDs 1 and 2, encoded +1
+  constants[offsets.decalLayerParams+1]=2;
+  constants[offsets.decalLayerParams+2]=3; // material IDs 1 and 2, encoded +1
   const detail=render(repeat([0,0,0]));
   const weight=128/255,alpha=128/255;
   close(detail.slice(0,3),plain.slice(0,3).map((v,c)=>v*(1-alpha)+255*alpha*((colors[1][c]/255)**2*(1-weight)+(colors[2][c]/255)**2*weight)),'tiled decal color and alpha');
@@ -226,45 +234,45 @@ try {
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D_ARRAY,ah);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_S,gl.REPEAT);
   gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,8,1,8,0,gl.RGBA,gl.UNSIGNED_BYTE,stripes);
-  constants.set([0,0,4,0],148);
+  constants.set([0,0,4,0],offsets.decalRegions);
   const dark=render(repeat([0,0,0]),{x:.0625,span:.001}),light=render(repeat([0,0,0]),{x:.1875,span:.001});
   close(dark.slice(0,3),plain.slice(0,3).map(v=>v*(1-alpha)),'sub-mask-texel dark detail');
   close(light.slice(0,3),plain.slice(0,3).map(v=>v*(1-alpha)+255*alpha),'sub-mask-texel light detail');
   close(render(repeat([0,0,0]),{x:1.1875,span:.001}),light,'detail repeats in meters');
   close(render(repeat([0,0,0]),{x:.09375,scale:2,span:.001}),light,'material texel density independent of decal footprint');
-  constants.set([0,0,1,0],148);
+  constants.set([0,0,1,0],offsets.decalRegions);
   close(render(repeat([0,0,0]),{x:1.1875,span:.001}),plain,'detail respects coverage bounds');
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D_ARRAY,ah);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
   gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,1,1,8,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(colors.flat()));
-  constants[2201]=0;
-  constants[2202]=0;
+  constants[offsets.decalLayerParams+1]=0;
+  constants[offsets.decalLayerParams+2]=0;
   }
   // Exercise both packed index pairs, the 8-bit boundary and the highest layer.
-  for(let i=0;i<512;i++)constants.set([10,10,1,0],148+i*4);
+  for(let i=0;i<512;i++)constants.set([10,10,1,0],offsets.decalRegions+i*4);
   const uploadIndices=()=>{
     gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_2D,decalIndices);
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,256,4,gl.RGBA,gl.UNSIGNED_BYTE,indexBytes);
   };
   for(const id of [255,256,511]){
-    constants.set([0,0,1,31],148+id*4);
+    constants.set([0,0,1,31],offsets.decalRegions+id*4);
     indexBytes[0]=id&255;indexBytes[1]=id>>8;uploadIndices();
     close(render(repeat([0,0,0])),overlay,'page list reaches global decal '+id+' and layer 31');
-    constants.set([10,10,1,0],148+id*4);
+    constants.set([10,10,1,0],offsets.decalRegions+id*4);
   }
-  constants.set([0,0,1,31],148+511*4);
+  constants.set([0,0,1,31],offsets.decalRegions+511*4);
   indexBytes[0]=0;indexBytes[1]=0;indexBytes[2]=255;indexBytes[3]=1;uploadIndices();
-  constants[2196]=2;
+  pageDecalCount=2;
   close(render(repeat([0,0,0])),overlay,'BA pair preserves the high index byte');
   for(let i=0;i<512;i++){indexBytes[i*2]=i&255;indexBytes[i*2+1]=i>>8;}uploadIndices();
-  constants[2196]=512;
+  pageDecalCount=512;
   close(render(repeat([0,0,0])),overlay,'page list processes all 512 entries');
-  constants[2200+31*4]=1;
+  constants[offsets.decalLayerParams+31*4]=1;
   close(render(repeat([0,0,0])),modulated,'layer 31 reads its own parameters');
-  constants[2200+31*4]=0;
-  constants[2196]=0;
+  constants[offsets.decalLayerParams+31*4]=0;
+  pageDecalCount=0;
   close(render(repeat([0,0,0])),plain,'empty page skips all global decals');
-  constants[2196]=1;
+  pageDecalCount=1;
   close(render(repeat([0,0,0])),plain,'page list excludes overlapping unlisted decals');
 
   const link=(vs,fs,feedback)=>{
@@ -300,18 +308,17 @@ try {
   const probeSource=decal=>[
     'precision highp float;precision highp sampler2DArray;',
     '#define USE_INSTANCING 1',
-    '#define LANDSCAPE_TILE_RESOLUTION 129',
-    '#define LANDSCAPE_HEIGHT_BORDER 4',
-    '#define LANDSCAPE_HEIGHT_RESOLUTION 137',
     '#define LANDSCAPE_SHADOW_PASS 0','#define LANDSCAPE_WIREFRAME 0','#define LANDSCAPE_HEIGHT_UNORM 0',
     '#define CCGetWorldMatrix(m) m = mat4(1.0)',
-    'uniform vec4 holeParams,terrainParams,morphCameraPos,decalControl,lodMorph[9];',
+    'uniform vec4 sectorParams,terrainParams,morphCameraPos,decalControl,lodMorph[9];',
     'struct SurfacesStandardVertexIntermediate {vec3 position;vec3 normal;vec4 tangent;vec2 texCoord;};',
     vertexChunks[decal],
     'uniform vec2 testUV;out vec4 probe;',
     'void main(){SurfacesStandardVertexIntermediate v;v.position=vec3(testUV,0);probe=vec4(SurfacesVertexModifyLocalPos(v),0.0);gl_Position=vec4(0,0,0,1);}'
   ].join('\n');
-  const probePrograms=[link(probeSource(0),'precision highp float;out vec4 c;void main(){c=vec4(1);}',true),link(probeSource(1),'precision highp float;out vec4 c;void main(){c=vec4(1);}',true)];
+  const probePrograms=new Map([8,16].map(cells=>[cells,[0,1].map(decal=>link(
+    probeSource(decal).replace(/#define LANDSCAPE_CELLS_PER_NODE_SIDE \d+/, '#define LANDSCAPE_CELLS_PER_NODE_SIDE '+cells),
+    'precision highp float;out vec4 c;void main(){c=vec4(1);}',true))]));
   gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D_ARRAY,gl.createTexture());
   gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
@@ -328,15 +335,14 @@ try {
   }
   gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,137,137,1,0,gl.RGBA,gl.UNSIGNED_BYTE,heights);
   gl.activeTexture(gl.TEXTURE8);gl.bindTexture(gl.TEXTURE_2D_ARRAY,gl.createTexture());gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,1,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([128,0,0,255]));
-  const probe=(uv,{decal=1,scale=0,enabled=1,camera=[-2,4,-2],range=[2,12],mapping=[0,0,0,0],grid=[0,0,8,8],nodeSize=16,nodeOrigin=[0,0],fade=1}={})=>{
-    const p=probePrograms[decal];gl.useProgram(p);
+  const probe=(uv,{decal=1,scale=0,enabled=1,camera=[-2,4,-2],range=[2,12],mapping=[0,0,0,0],region=[0,0,8],nodeSize=16,cells=16,nodeOrigin=[0,0],fade=1}={})=>{
+    const p=probePrograms.get(cells)[decal];gl.useProgram(p);
     const u=(n,...v)=>gl.uniform4f(gl.getUniformLocation(p,n),...v);
     const a=(n,...v)=>{const l=gl.getAttribLocation(p,n);if(l>=0){gl.disableVertexAttribArray(l);gl.vertexAttrib4f(l,...v);}};
     a('a_gridInst',...nodeOrigin,nodeSize,0);
     a('a_mappingInst',...mapping);
     a('a_tileInst',0,0,16,0);
-    a('a_decalRegion',0,0,16,0);
-    a('a_decalGrid',...grid);
+    a('a_decalRegion',...region,0);
     a('a_decalFade',scale,fade,0,0);
     u('terrainParams',10,0,0,0);u('morphCameraPos',...camera,0);u('decalControl',enabled,0,0,0);u('lodMorph[0]',...range,0,0);
     gl.uniform2f(gl.getUniformLocation(p,'testUV'),...uv);gl.uniform1i(gl.getUniformLocation(p,'heightmap'),7);gl.uniform1i(gl.getUniformLocation(p,'decalHeightMap'),8);
@@ -351,6 +357,19 @@ try {
   const terrainMesh=options=>Array.from({length:17*17},(_,i)=>
     probe([i%17/16,Math.floor(i/17)/16],{...options,decal:0}));
   const onTerrain=(mesh,xz)=>{
+    // At a node boundary follow the actual terrain edge in index order.
+    // A collapsed interior row can otherwise provide a second, different Y.
+    for(const [start,stride,axis] of [[0,17,2],[16,17,2],[0,1,0],[272,1,0]]){
+      const point=[xz[0],0,xz[1]];
+      if(point[2-axis]!==mesh[start][2-axis])continue;
+      for(let j=0;j<16;j++){
+        const a=mesh[start+j*stride],b=mesh[start+(j+1)*stride];
+        if(b[axis]===a[axis])continue;
+        const t=(point[axis]-a[axis])/(b[axis]-a[axis]);
+        if(t>=0&&t<=1)return [xz[0],a[1]+(b[1]-a[1])*t,xz[1],0];
+      }
+      throw Error('No reference edge at '+xz);
+    }
     for(let z=0;z<16;z++)for(let x=0;x<16;x++){
       const i=z*17+x;
       for(const ids of [[i,i+1,i+17],[i+18,i+17,i+1]]){
@@ -364,6 +383,13 @@ try {
     }
     throw Error('No reference triangle at '+xz);
   };
+  // A coarser geometry grid uses the same source and independent decal mesh.
+  const coarseGrid={cells:8,range:[100,200],region:[0,0,16]};
+  const edge=probe([1,7/8],{...coarseGrid,decal:0,mapping:[0,4,0,0]});
+  approx([edge[0],edge[2]],[16,12],'coarse grid stitches its last odd edge vertex');
+  const corner=(x,z)=>probe([x/8,z/8],{...coarseGrid,decal:0})[1];
+  const sample=probe([15/16,14.5/16],coarseGrid);
+  approx([sample[1]],[.25*corner(7,7)+.5*corner(8,7)+.25*corner(7,8)],'decal follows the last coarse cell');
   const mesh=terrainMesh({});
   for(let i=0;i<80;i++){
     const uv=[.02+rand()*.96,.02+rand()*.96];
@@ -375,7 +401,15 @@ try {
     approx(probe(uv,{scale:.6,enabled:0}),flat,'F12 recovers planar geometry');
   }
   for(const x of [.13,.4,.9]){
-    approx(probe([1,x],{scale:.6,grid:[0,0,1,1]}),probe([0,x],{scale:.6,grid:[1,0,1,1]}),'shared fixed-grid boundary');
+    approx(probe([1,x],{scale:.6,region:[0,0,1]}),probe([0,x],{scale:.6,region:[1,0,1]}),'shared fixed-grid boundary');
+  }
+  // A node boundary cuts through a cell of this fractional decal.
+  for(let i=0;i<=16;i++){
+    const t=i/16,region=[15.25,2.25,3.5];
+    const left=probe([1,t],{region,scale:.6,mapping:[0,4,0,0]});
+    const right=probe([0,t],{region,scale:.6,nodeSize:32,nodeOrigin:[16,0],mapping:[0,2,0,0]});
+    approx([left[0],left[2]],[16,2.25+t*3.5],'clipped decal keeps full-grid spacing');
+    approx(left,right,'decal edge matches across terrain LODs');
   }
   for(const fade of [0,.001,.1,.5,.9,1])for(const uv of [[.3,.6],[.9,.1],[.1,.2]]){
     const flat=probe(uv),raised=probe(uv,{fade,scale:.6});
@@ -396,7 +430,7 @@ try {
   // Packed two-bit edge states: 01 coarser, 10 finer (left/right/bottom/top).
   for (const mapping of [[0,85,0,0], [0,170,0,0], [0,153,0,0], [0,102,0,0]]) {
     for (const range of [[100,200], [2,20], [0,.001]]) {
-      const options = { mapping, range, grid: [0,0,16,16] };
+      const options = { mapping, range, region: [0,0,16] };
       const mesh = terrainMesh(options);
       for (const uv of [...sampleUVs, [0,.3], [1,.3], [.3,0], [.3,1]]) {
         approx(probe(uv, options), onTerrain(mesh, uv.map(v => v * 16)), 'cached heights preserve constrained edges');
@@ -465,8 +499,7 @@ try {
       const attributes={a_position:[...uv,0,1],a_normal:[0,1,0,0],a_tangent:[1,0,0,1],
         a_matWorld0:[1,0,0,0],a_matWorld1:[0,1,0,0],a_matWorld2:[0,0,1,0],
         a_gridInst:[0,0,16,0],a_mappingInst:[0,0,0,0],a_tileInst:[0,0,16,0],
-        a_decalRegion:[0,0,16,0],
-        a_decalGrid:[0,0,8,8],a_decalFade:[.6,1,0,0],a_localShadowBiasAndProbeId:[0,0,0,0]};
+        a_decalRegion:[0,0,8,0],a_decalFade:[.6,1,0,0],a_localShadowBiasAndProbeId:[0,0,0,0]};
       for(const [name,value]of Object.entries(attributes)){
         const l=gl.getAttribLocation(p,name);if(l>=0){gl.disableVertexAttribArray(l);gl.vertexAttrib4f(l,...value);}
       }
@@ -484,6 +517,16 @@ try {
       }
     }
     for(const {p,blocks}of programs){gl.deleteProgram(p);for(const b of blocks)gl.deleteBuffer(b.buffer);}
+  }
+
+  // UV (.25,.75) lands at (32,96) in the interior and (36,100) in the padded tile.
+  const padded=new Uint8Array(137*137*2);
+  padded.set([255,255],(100*137+36)*2);
+  gl.activeTexture(gl.TEXTURE7);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RG8,137,137,1,0,gl.RG,gl.UNSIGNED_BYTE,padded);
+  for(const decal of [0,1]){
+    const point=probe([.25,.75],{...coarseGrid,decal});
+    approx(point.slice(0,3),[4,10,12],'height tile padding');
   }
 
   // Exercise the production shadow fragment and PCF with a plane that cannot

@@ -92,10 +92,11 @@ test('finest tile layout and imported URLs retain content hash and query', async
         expect(load.mock.calls[0][0]).toBe('/assets/aa/uuid.hash.lsraw000042?v=1');
     } finally { load.mockRestore(); }
     expect(() => parseLandscapeHeightLayout({ ...manifest, heightScale: 0 })).toThrow();
+    expect(() => parseLandscapeHeightLayout({ ...manifest, maxTileLevel: 6 })).toThrow('1 m L0 cells');
 });
 
 test('sector limit applies to the total, including narrow landscapes', () => {
-    const manifest = { maxTileLevel: 0, minTileLevel: 0, sectorSize: 128, heightScale: 1, heightBias: 0, files: {} };
+    const manifest = { maxTileLevel: 3, minTileLevel: 3, sectorSize: 128, heightScale: 1, heightBias: 0, files: {} };
     for (const sectorCount of [[8, 8], [64, 1], [1, 64]]) {
         expect(() => parseLandscapeHeightLayout({ ...manifest, sectorCount })).not.toThrow();
     }

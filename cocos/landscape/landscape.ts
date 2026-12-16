@@ -165,6 +165,12 @@ export class LandscapeDebugData {
     @tooltip('i18n:classes.cc.LandscapeDebugData.properties.triplanarEnabled.tooltip')
     public triplanarEnabled = true;
 
+    @serializable
+    @editable
+    @displayOrder(8)
+    @tooltip('i18n:classes.cc.LandscapeDebugData.properties.showCliff.tooltip')
+    public showCliff = false;
+
     // These switches are consumed by the project's runtime debug views.
     @serializable
     @visible(false)
@@ -526,7 +532,8 @@ export class Landscape extends Component {
             | (Number(data.refineFarDetail) << 6)
             | (Number(data.decal3DEnabled) << 7)
             | (Number(data.triplanarEnabled) << 8)
-            | (Number(data.physicsWireframe) << 9);
+            | (Number(data.physicsWireframe) << 9)
+            | (Number(data.showCliff) << 10);
         if (flags === this._appliedDebugFlags) {
             return;
         }

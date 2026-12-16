@@ -12,7 +12,7 @@ import { Node } from '../scene-graph/node';
 import { InstancedBuffer } from '../rendering/instanced-buffer';
 import { PipelineStateManager } from '../rendering/pipeline-state-manager';
 import { Decal, LandscapeAsset } from './Asset';
-import { LandscapeGridParams, LandscapeRegion, NodeKey, QuadNode } from './Data';
+import { LandscapeBounds, LandscapeGridParams, LandscapeRegion, NodeKey, QuadNode } from './Data';
 import { GridMesh } from './GridMesh';
 import { MaterialLibrary } from './MaterialLibrary';
 import * as config from './Config';
@@ -38,16 +38,13 @@ export function setLandscapeInstanceAttribute (model: Model, scratch: Float32Arr
 
 export interface TerrainNode {
     nodeKey: NodeKey;
-    region: LandscapeRegion;
-    minY: number;
-    maxY: number;
+    bounds: LandscapeBounds;
     gridParams: LandscapeGridParams;
 }
 
 interface Draw {
     model: Model;
     decal: number;
-    grid: Vec4;
 }
 
 interface Instance {
@@ -56,10 +53,6 @@ interface Instance {
     center: Vec3;
     fade: number;
     active: boolean;
-    firstX: number;
-    firstZ: number;
-    columns: number;
-    grids: Vec4[];
 }
 
 interface NodeDraws {
@@ -109,7 +102,7 @@ export class DecalRenderer {
         };
         this._solid = createMaterial(false);
         this._wire = createMaterial(true);
-        this._mesh = GridMesh.create(device, 16);
+        this._mesh = GridMesh.create(device, config.DECAL_CELLS_PER_SIDE);
         if (!this._solid.passes.length || !this._wire.passes.length) {
             return false;
         }
@@ -133,10 +126,10 @@ export class DecalRenderer {
         this._instances.length = 0;
         this._pageIndexTexture?.destroy();
         this._mesh?.destroy();
+        this._mesh = null;
         this._solid?.destroy();
         this._wire?.destroy();
         this._pageIndexTexture = null;
-        this._mesh = null;
         this._solid = null;
         this._wire = null;
     }
@@ -150,9 +143,17 @@ export class DecalRenderer {
             || d.x + d.size > data.width() || d.z + d.size > data.depth()) {
             return 0;
         }
-        this._instances.push(this.initializeInstance(d, this._nextDecalId));
+        const instance = this.initializeInstance(d, this._nextDecalId);
+        this._instances.push(instance);
         this._regionsDirty = true;
-        this.updateView(this._viewPosition);
+        const localView = Vec3.subtract(new Vec3(), this._viewPosition, this._node.worldPosition);
+        this.updateInstanceView(instance, localView);
+        if (instance.active) {
+            const index = this._instances.length - 1;
+            for (const node of this._nodes.values()) {
+                this.appendDecal(node, index);
+            }
+        }
         return this._nextDecalId++;
     }
 
@@ -165,7 +166,7 @@ export class DecalRenderer {
         for (const entry of this._nodes.values()) {
             entry.draws = entry.draws.filter((draw) => {
                 if (draw.decal === index) {
-                    this.recycle(draw);
+                    this.releaseModel(draw);
                     return false;
                 }
                 if (draw.decal > index) {
@@ -180,26 +181,23 @@ export class DecalRenderer {
     }
 
     // Displaced geometry and visibility.
-    public updateNode (node: TerrainNode): void {
-        const entry = this._nodes.get(node.nodeKey);
-        if (!entry) {
-            const next = { terrain: node, draws: [] };
-            this._nodes.set(node.nodeKey, next);
-            this._instances.forEach((instance, i) => {
-                if (instance.active) {
-                    this.appendDecal(next, i);
-                }
-            });
-        } else {
-            const boundsChanged = entry.terrain.minY !== node.minY || entry.terrain.maxY !== node.maxY;
-            entry.terrain = node;
-            entry.draws.forEach((draw) => {
-                this.updateBinding(draw, node);
-                if (boundsChanged) {
-                    this.updateBounds(draw, node);
-                }
-            });
+    public addNode (node: TerrainNode): void {
+        if (this._nodes.has(node.nodeKey)) {
+            return;
         }
+        const entry: NodeDraws = { terrain: node, draws: [] };
+        this._nodes.set(node.nodeKey, entry);
+        this._instances.forEach((instance, i) => {
+            if (instance.active) {
+                this.appendDecal(entry, i);
+            }
+        });
+    }
+
+    public updateNode (node: TerrainNode): void {
+        const entry = this._nodes.get(node.nodeKey)!;
+        entry.terrain.gridParams = node.gridParams;
+        entry.draws.forEach((draw) => this.updateBinding(draw, node));
     }
 
     public removeNode (key: NodeKey): void {
@@ -207,7 +205,7 @@ export class DecalRenderer {
         if (!entry) {
             return;
         }
-        entry.draws.forEach((draw) => this.recycle(draw));
+        entry.draws.forEach((draw) => this.releaseModel(draw));
         this._nodes.delete(key);
     }
 
@@ -217,20 +215,12 @@ export class DecalRenderer {
         const changes = new Uint8Array(this._instances.length);
         let changed = false;
         this._instances.forEach((instance, i) => {
-            if (!instance.grids.length) {
+            const wasActive = instance.active;
+            if (!this.updateInstanceView(instance, local)) {
                 return;
             }
-            const distance = Vec3.distance(local, instance.center);
-            const active = distance < this._asset.decalFarDistance();
-            const t = Math.max(0, Math.min(1, (distance - this._asset.decalNearDistance()) / (this._asset.decalFarDistance() - this._asset.decalNearDistance())));
-            const fade = 1 - t * t * (3 - 2 * t);
-            if (active === instance.active && fade === instance.fade) {
-                return;
-            }
-            changes[i] = active && !instance.active ? 2 : 1;
+            changes[i] = instance.active && !wasActive ? 2 : 1;
             changed = true;
-            instance.active = active;
-            instance.fade = fade;
         });
         if (!changed) {
             return;
@@ -239,7 +229,7 @@ export class DecalRenderer {
             node.draws = node.draws.filter((draw) => {
                 const instance = this._instances[draw.decal];
                 if (!instance.active) {
-                    this.recycle(draw);
+                    this.releaseModel(draw);
                     return false;
                 }
                 if (changes[draw.decal]) {
@@ -311,7 +301,6 @@ export class DecalRenderer {
             regions[i].set(d.x, d.z, d.size, d.layer);
         });
         material.setProperty('decalRegions', regions);
-        material.setProperty('decalParams', new Vec4(this._instances.length, 0, 0, 0));
         this._regionsDirty = false;
     }
 
@@ -392,55 +381,45 @@ export class DecalRenderer {
     private initializeInstance (decal: Decal, id: number): Instance {
         const d = { ...decal };
         const data = this._asset.data();
-        const step = data.nodeSize(0) / 16;
         const x = d.x + d.size * 0.5;
         const z = d.z + d.size * 0.5;
         const address = data.nodeAtClamped(0, { x, z });
         const bounds = this._asset.getHeightRange(0, address.x, address.z)!;
-        const instance: Instance = { decal: d, id, center: new Vec3(x, (bounds.minY + bounds.maxY) * 0.5, z), fade: 0, active: false, firstX: 0, firstZ: 0, columns: 0, grids: [] };
-        if (this._asset.decalLayers()[d.layer].heightScale === 0) {
-            return instance;
+        return { decal: d, id, center: new Vec3(x, (bounds.minY + bounds.maxY) * 0.5, z), fade: 0, active: false };
+    }
+
+    private updateInstanceView (instance: Instance, localView: Readonly<Vec3>): boolean {
+        if (this._asset.decalLayers()[instance.decal.layer].heightScale === 0) {
+            return false;
         }
-        instance.firstX = Math.floor(Math.max(d.x, 0) / step);
-        instance.firstZ = Math.floor(Math.max(d.z, 0) / step);
-        const endX = Math.ceil(Math.min(d.x + d.size, data.width()) / step);
-        const endZ = Math.ceil(Math.min(d.z + d.size, data.depth()) / step);
-        instance.columns = Math.max(0, endX - instance.firstX);
-        for (let iz = instance.firstZ; iz < endZ; ++iz) {
-            for (let ix = instance.firstX; ix < endX; ++ix) {
-                const left = Math.max(ix * step, d.x);
-                const bottom = Math.max(iz * step, d.z);
-                const right = Math.min((ix + 1) * step, d.x + d.size);
-                const top = Math.min((iz + 1) * step, d.z + d.size);
-                instance.grids.push(new Vec4(left, bottom, right - left, top - bottom));
-            }
+        const distance = Vec3.distance(localView, instance.center);
+        const active = distance < this._asset.decalFarDistance();
+        const t = Math.max(0, Math.min(1, (distance - this._asset.decalNearDistance()) / (this._asset.decalFarDistance() - this._asset.decalNearDistance())));
+        const fade = 1 - t * t * (3 - 2 * t);
+        if (active === instance.active && fade === instance.fade) {
+            return false;
         }
-        return instance;
+        instance.active = active;
+        instance.fade = fade;
+        return true;
     }
 
     private appendDecal (node: NodeDraws, decal: number): void {
-        const instance = this._instances[decal];
-        const d = instance.decal;
-        const region = node.terrain.region;
-        if (region.x + region.size <= d.x || region.z + region.size <= d.z || region.x >= d.x + d.size || region.z >= d.z + d.size) {
+        const d = this._instances[decal].decal;
+        const { region } = node.terrain.bounds;
+        if (d.x >= region.x + region.size || d.z >= region.z + region.size
+            || d.x + d.size <= region.x || d.z + d.size <= region.z) {
             return;
         }
-        const step = this._asset.data().nodeSize(0) / 16;
-        const firstX = Math.floor(Math.max(region.x, d.x) / step);
-        const firstZ = Math.floor(Math.max(region.z, d.z) / step);
-        const endX = Math.ceil(Math.min(region.x + region.size, d.x + d.size) / step);
-        const endZ = Math.ceil(Math.min(region.z + region.size, d.z + d.size) / step);
-        for (let iz = firstZ; iz < endZ; ++iz) {
-            for (let ix = firstX; ix < endX; ++ix) {
-                const model = this._pool.pop() || this.createModel();
-                const grid = instance.grids[(iz - instance.firstZ) * instance.columns + ix - instance.firstX];
-                const draw = { model, decal, grid };
-                node.draws.push(draw);
-                this.updateInstance(draw, node.terrain);
-                model.enabled = this._enabled;
-            }
+        const draw = { model: this.acquireModel(), decal };
+        const { draws } = node;
+        let pos = draws.length;
+        while (pos > 0 && draws[pos - 1].decal > decal) {
+            --pos;
         }
-        node.draws.sort((a, b) => a.decal - b.decal);
+        draws.splice(pos, 0, draw);
+        this.updateInstance(draw, node.terrain);
+        draw.model.enabled = this._enabled;
     }
 
     private updateBinding (draw: Draw, node: TerrainNode): void {
@@ -450,8 +429,10 @@ export class DecalRenderer {
     }
 
     private updateBounds (draw: Draw, node: TerrainNode): void {
-        const lift = this._asset.decalLayers()[this._instances[draw.decal].decal.layer].heightScale;
-        draw.model.createBoundingShape(new Vec3(draw.grid.x, node.minY, draw.grid.y), new Vec3(draw.grid.x + draw.grid.z, node.maxY + lift, draw.grid.y + draw.grid.w));
+        const d = this._instances[draw.decal].decal;
+        const lift = this._asset.decalLayers()[d.layer].heightScale;
+        const { minY, maxY } = node.bounds.heightRange;
+        draw.model.createBoundingShape(new Vec3(d.x, minY, d.z), new Vec3(d.x + d.size, maxY + lift, d.z + d.size));
         draw.model.updateWorldBound();
     }
 
@@ -462,7 +443,6 @@ export class DecalRenderer {
         const d = instance.decal;
         const layer = this._asset.decalLayers()[d.layer];
         setLandscapeInstanceAttribute(draw.model, this._scratch, 'a_decalRegion', new Vec4(d.x, d.z, d.size, d.layer));
-        setLandscapeInstanceAttribute(draw.model, this._scratch, 'a_decalGrid', draw.grid);
         setLandscapeInstanceAttribute(draw.model, this._scratch, 'a_decalFade', new Vec4(layer.heightScale, instance.fade, 0, 0));
     }
 
@@ -479,7 +459,11 @@ export class DecalRenderer {
         return model;
     }
 
-    private recycle (draw: Draw): void {
+    private acquireModel (): Model {
+        return this._pool.pop() ?? this.createModel();
+    }
+
+    private releaseModel (draw: Draw): void {
         draw.model.enabled = false;
         this._pool.push(draw.model);
     }

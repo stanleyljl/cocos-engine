@@ -38,6 +38,12 @@ class Vec3;
 
 namespace landscape {
 
+// Node bounds in landscape-local height units. Stored per level in global Z/X order.
+struct HeightRange {
+    float minY{0.0F};
+    float maxY{0.0F};
+};
+
 // Local XZ position. The landscape node is at the minimum XZ corner;
 // world position = node world position + local position (translation only).
 struct LandscapePoint {
@@ -52,17 +58,16 @@ struct LandscapeRegion {
     float size{0};
 };
 
+struct LandscapeBounds {
+    LandscapeRegion region;
+    HeightRange heightRange;
+};
+
 // Grid instance parameters shared by terrain and displaced decals.
 struct LandscapeGridParams {
     Vec4 grid; // landscape-local XZ origin, size, geometry LOD
     Vec4 tile; // source tile XZ origin, size, texture array layer
     Vec4 mapping; // Local table slot, packed 2-bit neighbor relations per edge, unused ZW.
-};
-
-// Node bounds in landscape-local height units. Stored per level in global Z/X order.
-struct HeightRange {
-    float minY{0.0F};
-    float maxY{0.0F};
 };
 
 // CPU data only. Normals retain padded source RGB8 XYZ, unlike the GPU's RG8 XZ.
@@ -149,6 +154,7 @@ struct LandscapeDebugData {
     bool decal3DEnabled{true};
     bool triplanarEnabled{true};
     bool physicsWireframe{false};
+    bool showCliff{false};
 };
 
 struct LandscapeData {

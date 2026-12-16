@@ -31,11 +31,70 @@ async function main() {
     };
     const dependencies = JSON.parse(fs.readFileSync(path.join(engine, 'cc.config.json'), 'utf8'))
         .features.landscape.dependentAssets;
+    const read = file => fs.readFileSync(path.join(engine, file), 'utf8');
+    const configs = ['cocos/landscape/Config.ts', 'native/cocos/landscape/Config.h'];
+    const checkConfig = (label, count, key, files = configs) => {
+        for (const file of files) {
+            const source = read(file);
+            const value = source.match(new RegExp(`\\b${key}\\s*=\\s*(\\d+(?:\\.\\d+)?)F?\\s*;`));
+            if (!value || Number(value[1]) !== count) {
+                throw new Error(`${label} (${count}) must match ${key} in ${file}`);
+            }
+        }
+        return count;
+    };
+    const macro = (source, field) => {
+        const value = source.match(new RegExp(`^\\s*#define\\s+LANDSCAPE_${field}\\s+(\\d+(?:\\.\\d+)?)\\s*$`, 'm'));
+        if (!value) throw new Error(`Missing numeric macro LANDSCAPE_${field}`);
+        return Number(value[1]);
+    };
+    const checkMacro = (name, source, field, key = field, files = configs) =>
+        checkConfig(`${name}.LANDSCAPE_${field}`, macro(source, field), key, files);
+    const terrain = read('editor/assets/chunks/landscape/terrain-height.chunk');
+    const surface = read('editor/assets/chunks/landscape/rvt-surface.chunk');
+    checkMacro('terrain-height', terrain, 'CELLS_PER_NODE_SIDE');
+    checkConfig('rvt-surface.log2(VT_GRID_SIDE)', Math.log2(macro(surface, 'VT_GRID_SIDE')), 'SIDE_BITS',
+        ['cocos/landscape/Data.ts', 'native/cocos/landscape/Data.h']);
+    for (const key of ['VT_PAGE_INTERIOR', 'VT_PAGE_BORDER', 'VT_MIP_LEVELS', 'VT_CLIFF_FLAG']) {
+        checkMacro('rvt-surface', surface, key);
+    }
+    // Effect reflection needs literal array sizes. Check the compiled layout on both backends.
+    const checkCapacity = (effect, member, key) => {
+        const block = effect.shaders[0].blocks.find(b => b.name === 'Constants');
+        const count = block.members.find(m => m.name === member).count;
+        return checkConfig(`${effect.name}.${member}`, count, key);
+    };
     const effectNames = new Set();
     for (const name of ['builtin-landscape', 'builtin-landscape-decal', 'builtin-landscape-vt-compose', 'builtin-landscape-vt-mip', 'builtin-landscape-vt-compress']) {
         const source = fs.readFileSync(path.join(engine, 'editor/assets/effects/landscape', `${name}.effect`), 'utf8');
         const effect = compiler.buildEffect(`landscape/${name}`, source);
         if (!effect || !effect.shaders.length) throw new Error(`No shaders produced for ${name}`);
+        const isSurface = name === 'builtin-landscape' || name === 'builtin-landscape-decal';
+        if (isSurface || name === 'builtin-landscape-vt-compose') {
+            checkMacro(name, source, 'TILE_RESOLUTION', 'SOURCE_TILE_RESOLUTION');
+            checkMacro(name, source, 'HEIGHT_BORDER', 'SOURCE_HEIGHT_BORDER');
+        }
+        if (isSurface) {
+            if (name === 'builtin-landscape-decal') checkMacro(name, source, 'DECAL_CELLS_PER_SIDE');
+            const levels = checkCapacity(effect, 'lodMorph', 'MAX_LOD_LEVELS');
+            if (macro(source, 'MAX_LOD_LEVELS') !== levels) {
+                throw new Error(`${name}: LOD loop bound must match lodMorph[${levels}]`);
+            }
+        } else if (name === 'builtin-landscape-vt-compose') {
+            checkMacro(name, source, 'NORMAL_BORDER', 'SOURCE_NORMAL_BORDER');
+            checkMacro(name, source, 'VT_PAGE_INTERIOR');
+            checkMacro(name, source, 'VT_PAGE_BORDER');
+            checkMacro(name, source, 'TRIPLANAR_START_NORMAL_Y');
+            checkMacro(name, source, 'TRIPLANAR_FULL_NORMAL_Y');
+            checkConfig('normal source grid area', macro(source, 'NORMAL_SOURCE_SIDE') ** 2, 'VT_NORMAL_SOURCE_COUNT');
+            checkCapacity(effect, 'materialParams', 'MATERIAL_LIBRARY_MAX');
+            checkCapacity(effect, 'decalRegions', 'DECAL_INSTANCE_MAX');
+            checkCapacity(effect, 'decalLayerParams', 'DECAL_LIBRARY_MAX');
+        } else if (name === 'builtin-landscape-vt-compress') {
+            for (const key of ['COMPRESSION_GROUP_SIDE', 'ASTC_BLOCK_SIDE']) {
+                checkMacro(name, source, key, key, ['native/cocos/landscape/VTPageStages.cpp']);
+            }
+        }
         effectNames.add(effect.name);
         const meta = JSON.parse(fs.readFileSync(path.join(engine,
             'editor/assets/effects/landscape', `${name}.effect.meta`), 'utf8'));

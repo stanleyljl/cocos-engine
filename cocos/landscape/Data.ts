@@ -9,8 +9,18 @@ export interface LandscapePoint {
     z: number;
 }
 
+export interface HeightRange {
+    minY: number;
+    maxY: number;
+}
+
 export interface LandscapeRegion extends LandscapePoint {
     size: number;
+}
+
+export interface LandscapeBounds {
+    region: LandscapeRegion;
+    heightRange: HeightRange;
 }
 
 // Grid instance parameters shared by terrain and displaced decals.
@@ -18,11 +28,6 @@ export class LandscapeGridParams {
     public grid = new Vec4(); // landscape-local XZ origin, size, geometry LOD
     public tile = new Vec4(); // source tile XZ origin, size, texture array layer
     public mapping = new Vec4(); // Local table slot, packed 2-bit neighbor relations per edge, unused ZW.
-}
-
-export interface HeightRange {
-    minY: number;
-    maxY: number;
 }
 
 // CPU query samples retain padded RGB normals. Splat is decoded uint16;
@@ -47,6 +52,7 @@ export class LandscapeDebugData {
     public decal3DEnabled = true;
     public triplanarEnabled = true;
     public physicsWireframe = false;
+    public showCliff = false;
 }
 
 // Native keys occupy 64 bits. Decimal components preserve the entire address

@@ -25,6 +25,7 @@
 #pragma once
 
 #include <cstdint>
+#include "landscape/Config.h"
 
 namespace cc {
 
@@ -37,13 +38,13 @@ namespace landscape {
 
 /**
  * Shared normalized grids for complete terrain nodes and fixed decal blocks.
- * Terrain geometry uses 16 cells per side; material resolution comes from VT.
+ * Geometry resolution is independent of the VT material grid.
  */
 class GridMesh {
 public:
     // Creates the shared grid RenderingSubMesh (RG32F XZ position, triangle list).
     // Returns a new object; the caller takes ownership (e.g. via IntrusivePtr).
-    static RenderingSubMesh *create(gfx::Device *device, uint32_t cells = 16);
+    static RenderingSubMesh *create(gfx::Device *device, uint32_t cells = config::CELLS_PER_NODE_SIDE);
     // An RG32F [0,1] XZ quad (4 vertices, 6 indices) for VT page rendering.
     static RenderingSubMesh *createVTQuad(gfx::Device *device);
 };

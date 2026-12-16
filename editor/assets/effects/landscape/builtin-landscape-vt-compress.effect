@@ -233,11 +233,13 @@ CCProgram vt-astc-encode %{
 
 // One invocation encodes one 4x4 block from each atlas channel group.
 CCProgram vt-compress-main %{
-  layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+  #define LANDSCAPE_COMPRESSION_GROUP_SIDE 8
+  #define LANDSCAPE_ASTC_BLOCK_SIDE 4
+  layout(local_size_x = LANDSCAPE_COMPRESSION_GROUP_SIDE, local_size_y = LANDSCAPE_COMPRESSION_GROUP_SIDE, local_size_z = 1) in;
   // The standalone compute pipeline binds all resources in descriptor set 0.
   #pragma rate CompressionConstants pass
   layout(std140, set = 0, binding = 0) uniform CompressionConstants {
-    vec4 compressionParams; // source mip level, unused YZW
+    vec4 compressionParams; // source mip level, blocks per side, blocks per page, unused W
   };
   #pragma rate sourceAlbedo pass
   layout(set = 0, binding = 1) uniform sampler2D sourceAlbedo;
@@ -250,22 +252,22 @@ CCProgram vt-compress-main %{
   };
   void main() {
     int level = int(compressionParams.x);
-    ivec2 blockSize = textureSize(sourceAlbedo, level) / 4;
+    int blocksPerSide = int(compressionParams.y);
     ivec2 block = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(block, blockSize))) {
+    if (any(greaterThanEqual(block, ivec2(blocksPerSide)))) {
       return;
     }
-    ivec2 origin = block * 4;
+    ivec2 origin = block * LANDSCAPE_ASTC_BLOCK_SIDE;
     vec4 colors[16];
     vec4 normals[16];
     for (int i = 0; i < 16; ++i) {
-      ivec2 pixel = origin + ivec2(i % 4, i / 4);
+      ivec2 pixel = origin + ivec2(i % LANDSCAPE_ASTC_BLOCK_SIDE, i / LANDSCAPE_ASTC_BLOCK_SIDE);
       colors[i] = texelFetch(sourceAlbedo, pixel, level);
       normals[i] = texelFetch(sourceNormal, pixel, level);
     }
-    int index = block.y * blockSize.x + block.x;
+    int index = block.y * blocksPerSide + block.x;
     blocks[index] = encodeVTBlock(colors);
-    blocks[blockSize.x * blockSize.y + index] = encodeVTBlock(normals);
+    blocks[int(compressionParams.z) + index] = encodeVTBlock(normals);
   }
 }%
 

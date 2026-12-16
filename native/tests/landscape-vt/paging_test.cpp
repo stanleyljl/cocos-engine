@@ -1634,9 +1634,10 @@ void testCliffCulling() {
     }
     require(!pages.selectSources({3, 0, 0}, true, true).triplanar, "Ordinary pages must use the XZ shader even when triplanar is enabled");
     require(pages.selectSources({0, 128, 32}, true, true).triplanar, "Fine cliff page must use triplanar");
-    require(pages.selectSources({4, 7, 2}, true, true).triplanar, "Cross-sector gutter must retain its cliff");
+    require(!pages.selectSources({4, 7, 2}, true, true).triplanar, "A cliff across the sector boundary must not affect the splat node");
+    require(pages.selectSources({4, 8, 2}, true, true).triplanar, "A page matching the cliff source must use triplanar");
     require(!pages.selectSources({7, 1, 0}, true, true).triplanar, "Coarse regions use average relief rather than local cliff slopes");
-    require(!pages.selectSources({7, 1, 0}, true, false).triplanar, "Disabling triplanar must bypass cliffs");
+    require(!pages.selectSources({4, 8, 2}, true, false).triplanar, "Disabling triplanar must bypass cliffs");
 }
 
 void testCompositionSources() {
@@ -1753,6 +1754,8 @@ void testPageTableUpdatesAndReuse() {
     }
     require(pages.reserve(mapping.pages), "All 256 physical pages must fit");
     publishPages(pages, pages.reservedSlots());
+    const int cliffSlot = pages.resolve(mapping.pages.back());
+    pages._pages.at(cliffSlot).cliff = true;
     VTPageTable table;
     table._entries.resize(4 * VTGridMapping::CELL_COUNT);
     const auto first = table.allocate();
@@ -1760,6 +1763,10 @@ void testPageTableUpdatesAndReuse() {
     require(first == 0 && second == 1, "Page table allocations must be consecutive");
     const auto original = mapping;
     require(table.update(first, original, pages), "Initialize neighboring grid mapping");
+    const auto &cliff = table._entries[VTGridMapping::CELL_COUNT - 1];
+    require(cliff.physicalSlot == cliffSlot && cliff.levelAndFlags == (4 | config::VT_CLIFF_FLAG),
+            "Cliff flag must preserve the physical slot and VT level");
+    require(table._entries.front().levelAndFlags == 4, "Ordinary pages must preserve the unflagged VT level");
     require(table.update(second, mapping, pages), "New grid mapping was not detected");
     require(!table.update(second, mapping, pages), "Identical grid mapping must avoid another upload");
     require(!table.update(first, original, pages), "Mapping overwrote a neighboring grid");

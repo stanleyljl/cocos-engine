@@ -61,8 +61,6 @@ constexpr gfx::Format COMPRESSED_FORMAT = gfx::Format::ASTC_RGBA_4X4;
 constexpr const char *COMPRESSION_PROGRAM = "vt-astc-cs";
 constexpr uint32_t ASTC_BLOCK_SIDE = 4;
 constexpr uint32_t ASTC_BLOCK_BYTES = 16;
-// Internal projection policy; asset dimensions and VT filter support are supplied separately.
-constexpr float TRIPLANAR_BLEND_SHARPNESS = 4.0F;
 constexpr uint32_t COMPRESSION_GROUP_SIDE = 8;
 
 void recordPagePass(gfx::CommandBuffer &commands, gfx::InputAssembler *inputAssembler, gfx::RenderPass *renderPass, scene::Pass *pass, gfx::PipelineState *pipelineState, gfx::Framebuffer *framebuffer, uint32_t atlasSize, uint32_t instanceCount) {
@@ -265,8 +263,6 @@ bool VTPageComposer::initMaterial(const LandscapeAsset &asset, LandscapeResidenc
         "terrainNormalMap",
         "sourceMap",
         "terrainHeightMap",
-        "terrainHeightParams",
-        "triplanarParams",
     };
     const auto &pass = _composeMaterial->getPasses()->front();
     for (const char *name : requiredProperties) {
@@ -289,11 +285,8 @@ bool VTPageComposer::initMaterial(const LandscapeAsset &asset, LandscapeResidenc
     _inverseDepth = 1.0F / data.depth();
     applyGlobalColorMap();
     _composeMaterial->setPropertyVec4Array("materialParams", materials.materialParams());
-    _composeMaterial->setPropertyVec4("terrainHeightParams", Vec4{data.heightScale, data.heightBias, 0, 0});
-    _composeMaterial->setPropertyVec4("triplanarParams", Vec4{config::TRIPLANAR_START_NORMAL_Y, config::TRIPLANAR_FULL_NORMAL_Y, 0, TRIPLANAR_BLEND_SHARPNESS});
-    _composeMaterial->setPropertyVec4("vtLayout", Vec4{static_cast<float>(size()),
-                                                static_cast<float>(config::VT_PAGE_RES), static_cast<float>(config::VT_PAGE_BORDER),
-                                                device->getCapabilities().screenSpaceSignY * device->getCapabilities().clipSpaceSignY});
+    _composeMaterial->setPropertyVec4("vtLayout", Vec4{static_cast<float>(size() / config::VT_PAGE_RES), data.heightScale, data.heightBias,
+                                                     device->getCapabilities().screenSpaceSignY * device->getCapabilities().clipSpaceSignY});
     return true;
 }
 
@@ -421,7 +414,7 @@ bool VTPageMipGenerator::init(const VTPageComposer &composer, bool compressed) {
         // Read the preceding level; the source view excludes the destination.
         mipMaterial->setPropertyGFXTexture("sourceAlbedo", mip.sourceAlbedo.get());
         mipMaterial->setPropertyGFXTexture("sourceNormal", mip.sourceNormal.get());
-        mipMaterial->setPropertyVec4("mipLayout", Vec4{static_cast<float>(composer.size() >> (level - 1)),
+        mipMaterial->setPropertyVec4("mipLayout", Vec4{static_cast<float>(composer.size() / config::VT_PAGE_RES),
                                                        static_cast<float>(config::VT_PAGE_RES >> (level - 1)), static_cast<float>(level - 1),
                                                        device->getCapabilities().screenSpaceSignY * device->getCapabilities().clipSpaceSignY});
         mipPass->update();
@@ -465,6 +458,10 @@ bool VTPageCompressor::supported() {
 #if CC_PLATFORM == CC_PLATFORM_WINDOWS
     return false;
 #else
+    // Each slot, including its coarsest mip, must occupy whole ASTC blocks.
+    if constexpr (config::VT_PAGE_RES % (ASTC_BLOCK_SIDE * config::VT_FILTER_MARGIN) != 0) {
+        return false;
+    }
     auto *device = Root::getInstance()->getDevice();
     const auto features = device->getFormatFeatures(COMPRESSED_FORMAT);
     return device->hasFeature(gfx::Feature::COMPUTE_SHADER) &&
@@ -535,7 +532,8 @@ bool VTPageCompressor::init(gfx::Device *device, RenderTexture &composition, uin
         auto &uniform = _mips[level].constants;
         uniform = device->createBuffer({gfx::BufferUsageBit::UNIFORM | gfx::BufferUsageBit::TRANSFER_DST,
                                          gfx::MemoryUsageBit::DEVICE, sizeof(Vec4), sizeof(Vec4)});
-        const Vec4 params{static_cast<float>(level), 0, 0, 0};
+        const uint32_t blocks = blocksPerSide >> level;
+        const Vec4 params{static_cast<float>(level), static_cast<float>(blocks), static_cast<float>(blocks * blocks), 0};
         uniform->update(&params, sizeof(params));
         auto &set = _mips[level].bindings;
         set = device->createDescriptorSet({_layout});

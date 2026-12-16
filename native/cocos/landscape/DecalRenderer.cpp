@@ -104,7 +104,7 @@ bool DecalRenderer::init(Node *node, scene::RenderScene *scene, LandscapeAsset *
     _asset = asset;
     _solid = createDecalMaterial(false, heightUnorm);
     _wire = createDecalMaterial(true, heightUnorm);
-    _mesh = GridMesh::create(device, 16);
+    _mesh = GridMesh::create(device, config::DECAL_CELLS_PER_SIDE);
     _scratch = Float32Array(4);
     if (!_mesh || !_solid || !_wire || !_solid->getPasses() || _solid->getPasses()->empty() || !_wire->getPasses() || _wire->getPasses()->empty()) {
         return false;
@@ -145,7 +145,14 @@ uint32_t DecalRenderer::addDecal(const LandscapeAsset::Decal &decal) {
     instance.id = _nextDecalId;
     initializeInstance(instance);
     _regionsDirty = true;
-    updateView(_viewPosition);
+    const Vec3 localView = _viewPosition - _node->getWorldPosition();
+    updateInstanceView(instance, localView);
+    if (instance.active) {
+        const auto index = static_cast<uint32_t>(_instances.size() - 1);
+        for (auto &entry : _nodes) {
+            appendDecal(entry.second, index);
+        }
+    }
     return _nextDecalId++;
 }
 
@@ -165,7 +172,7 @@ std::optional<LandscapeRegion> DecalRenderer::removeDecal(uint32_t id) {
         auto &draws = entry.second.draws;
         draws.erase(std::remove_if(draws.begin(), draws.end(), [this, index](Draw &draw) {
             if (draw.decal == index) {
-                recycle(draw);
+                releaseModel(draw);
                 return true;
             }
             // Compact indices without rebuilding other instances or their models.
@@ -180,24 +187,24 @@ std::optional<LandscapeRegion> DecalRenderer::removeDecal(uint32_t id) {
     return region;
 }
 
+void DecalRenderer::addNode(const TerrainNode &node) {
+    const auto [it, inserted] = _nodes.try_emplace(node.nodeKey, NodeDraws{node, {}});
+    if (!inserted) {
+        return;
+    }
+    auto &entry = it->second;
+    for (uint32_t i = 0; i < _instances.size(); ++i) {
+        if (_instances[i].active) {
+            appendDecal(entry, i);
+        }
+    }
+}
+
 void DecalRenderer::updateNode(const TerrainNode &node) {
-    auto result = _nodes.try_emplace(node.nodeKey);
-    auto &entry = result.first->second;
-    const bool boundsChanged = result.second || entry.terrain.minY != node.minY || entry.terrain.maxY != node.maxY;
-    entry.terrain = node;
-    if (result.second) {
-        for (uint32_t i = 0; i < _instances.size(); ++i) {
-            if (_instances[i].active) {
-                appendDecal(entry, i);
-            }
-        }
-    } else {
-        for (const auto &draw : entry.draws) {
-            updateBinding(draw, node);
-            if (boundsChanged) {
-                updateBounds(draw, node);
-            }
-        }
+    auto &entry = _nodes.at(node.nodeKey);
+    entry.terrain.gridParams = node.gridParams;
+    for (const auto &draw : entry.draws) {
+        updateBinding(draw, node);
     }
 }
 
@@ -207,7 +214,7 @@ void DecalRenderer::removeNode(uint64_t nodeKey) {
         return;
     }
     for (auto &draw : it->second.draws) {
-        recycle(draw);
+        releaseModel(draw);
     }
     _nodes.erase(it);
 }
@@ -224,21 +231,12 @@ void DecalRenderer::updateView(const Vec3 &viewPosition) {
     bool changed = false;
     for (uint32_t i = 0; i < _instances.size(); ++i) {
         auto &instance = _instances[i];
-        if (instance.grids.empty()) {
+        const bool wasActive = instance.active;
+        if (!updateInstanceView(instance, localView)) {
             continue;
         }
-        const float distance = (localView - instance.center).length();
-        const bool active = distance < _asset->decalFarDistance();
-        const float t = std::clamp((distance - _asset->decalNearDistance()) /
-                                   (_asset->decalFarDistance() - _asset->decalNearDistance()), 0.0F, 1.0F);
-        const float fade = 1.0F - t * t * (3.0F - 2.0F * t);
-        if (active == instance.active && fade == instance.fade) {
-            continue;
-        }
-        changes[i] = active && !instance.active ? ViewChange::ENTER : ViewChange::FADE;
+        changes[i] = instance.active && !wasActive ? ViewChange::ENTER : ViewChange::FADE;
         changed = true;
-        instance.active = active;
-        instance.fade = fade;
     }
     if (!changed) {
         return;
@@ -251,7 +249,7 @@ void DecalRenderer::updateView(const Vec3 &viewPosition) {
             auto &draw = draws[i];
             const auto &instance = _instances[draw.decal];
             if (!instance.active) {
-                recycle(draw);
+                releaseModel(draw);
                 continue;
             }
             if (changes[draw.decal] != ViewChange::NONE) {
@@ -304,7 +302,7 @@ void DecalRenderer::collectPassModels(const QuadNode &node, const geometry::Frus
 bool DecalRenderer::bindComposeMaterial(Material *material, const MaterialLibrary &materials) {
     const auto &pass = material->getPasses()->front();
     for (const char *name : {"decalAlbedoMap", "decalNormalMap", "decalRegions",
-                             "decalIndexMap", "decalLayerParams", "decalParams"}) {
+                             "decalIndexMap", "decalLayerParams"}) {
         if (!pass->getHandle(name)) {
             CC_LOG_WARNING("[Landscape] VT effect is missing %s; rebuild project effects", name);
             return false;
@@ -341,7 +339,6 @@ void DecalRenderer::updateComposeMaterial(Material *material) {
         regions[i] = Vec4{d.x, d.z, d.size, static_cast<float>(d.layer)};
     }
     material->setPropertyVec4Array("decalRegions", regions);
-    material->setPropertyVec4("decalParams", Vec4{static_cast<float>(_instances.size()), 0, 0, 0});
     _regionsDirty = false;
 }
 
@@ -446,7 +443,6 @@ std::array<Material *, 2> DecalRenderer::materials() const {
 void DecalRenderer::initializeInstance(Instance &instance) {
     const auto &data = _asset->data();
     const auto &d = instance.decal;
-    const float step = data.nodeSize(0) / 16.0F;
     const float x = d.x + d.size * 0.5F;
     const float z = d.z + d.size * 0.5F;
     float minY = data.minHeight();
@@ -455,59 +451,37 @@ void DecalRenderer::initializeInstance(Instance &instance) {
     _asset->getHeightRange(address.level, address.x, address.z, minY, maxY);
     // Stable whole-decal fade, independent of geometry LOD and streamed heights.
     instance.center = {x, (minY + maxY) * 0.5F, z};
-    if (_asset->decalLayers()[d.layer].heightScale == 0.0F) {
-        return;
+}
+
+bool DecalRenderer::updateInstanceView(Instance &instance, const Vec3 &localView) {
+    if (_asset->decalLayers()[instance.decal.layer].heightScale == 0.0F) {
+        return false;
     }
-    // Camera and terrain LOD changes select fixed blocks without rebuilding the lattice.
-    instance.firstX = static_cast<int>(std::floor(std::max(d.x, 0.0F) / step));
-    instance.firstZ = static_cast<int>(std::floor(std::max(d.z, 0.0F) / step));
-    const int endX = static_cast<int>(std::ceil(std::min(d.x + d.size, data.width()) / step));
-    const int endZ = static_cast<int>(std::ceil(std::min(d.z + d.size, data.depth()) / step));
-    instance.columns = std::max(0, endX - instance.firstX);
-    for (int iz = instance.firstZ; iz < endZ; ++iz) {
-        for (int ix = instance.firstX; ix < endX; ++ix) {
-            const float left = std::max(static_cast<float>(ix) * step, d.x);
-            const float bottom = std::max(static_cast<float>(iz) * step, d.z);
-            const float right = std::min(static_cast<float>(ix + 1) * step, d.x + d.size);
-            const float top = std::min(static_cast<float>(iz + 1) * step, d.z + d.size);
-            instance.grids.emplace_back(left, bottom, right - left, top - bottom);
-        }
+    const float distance = (localView - instance.center).length();
+    const bool active = distance < _asset->decalFarDistance();
+    const float t = std::clamp((distance - _asset->decalNearDistance()) /
+                               (_asset->decalFarDistance() - _asset->decalNearDistance()), 0.0F, 1.0F);
+    const float fade = 1.0F - t * t * (3.0F - 2.0F * t);
+    if (active == instance.active && fade == instance.fade) {
+        return false;
     }
+    instance.active = active;
+    instance.fade = fade;
+    return true;
 }
 
 void DecalRenderer::appendDecal(NodeDraws &node, uint32_t decal) {
-    const auto &instance = _instances[decal];
     const auto &d = _instances[decal].decal;
-    const auto &region = node.terrain.region;
-    if (region.x + region.size <= d.x || region.z + region.size <= d.z ||
-        region.x >= d.x + d.size || region.z >= d.z + d.size) {
+    const auto &region = node.terrain.bounds.region;
+    if (d.x >= region.x + region.size || d.z >= region.z + region.size || d.x + d.size <= region.x || d.z + d.size <= region.z) {
         return;
     }
-    const size_t firstDraw = node.draws.size();
-    const float step = _asset->data().nodeSize(0) / 16.0F;
-    const int firstX = static_cast<int>(std::floor(std::max(region.x, d.x) / step));
-    const int firstZ = static_cast<int>(std::floor(std::max(region.z, d.z) / step));
-    const int endX = static_cast<int>(std::ceil(std::min(region.x + region.size, d.x + d.size) / step));
-    const int endZ = static_cast<int>(std::ceil(std::min(region.z + region.size, d.z + d.size) / step));
-    for (int iz = firstZ; iz < endZ; ++iz) {
-        for (int ix = firstX; ix < endX; ++ix) {
-            IntrusivePtr<scene::Model> model;
-            if (_pool.empty()) {
-                model = createModel();
-            } else {
-                model = std::move(_pool.back());
-                _pool.pop_back();
-            }
-            const size_t index = static_cast<size_t>(iz - instance.firstZ) * instance.columns + ix - instance.firstX;
-            CC_ASSERT(index < instance.grids.size());
-            auto &draw = node.draws.emplace_back(Draw{model, decal, instance.grids[index]});
-            updateInstance(draw, node.terrain);
-            model->setEnabled(_enabled);
-        }
-    }
-    // Preserve composition order when a lower-index decal enters range later.
-    std::inplace_merge(node.draws.begin(), node.draws.begin() + firstDraw, node.draws.end(),
-                       [](const Draw &a, const Draw &b) { return a.decal < b.decal; });
+    auto &draws = node.draws;
+    const auto pos = std::lower_bound(draws.begin(), draws.end(), decal,
+                                      [](const Draw &draw, uint32_t index) { return draw.decal < index; });
+    auto &draw = *draws.emplace(pos, Draw{acquireModel(), decal});
+    updateInstance(draw, node.terrain);
+    draw.model->setEnabled(_enabled);
 }
 
 void DecalRenderer::updateBinding(const Draw &draw, const TerrainNode &node) {
@@ -519,8 +493,9 @@ void DecalRenderer::updateBinding(const Draw &draw, const TerrainNode &node) {
 void DecalRenderer::updateBounds(const Draw &draw, const TerrainNode &node) {
     const auto &d = _instances[draw.decal].decal;
     const float lift = _asset->decalLayers()[d.layer].heightScale;
-    draw.model->createBoundingShape(Vec3{draw.grid.x, node.minY, draw.grid.y},
-                                   Vec3{draw.grid.x + draw.grid.z, node.maxY + lift, draw.grid.y + draw.grid.w});
+    const auto &range = node.bounds.heightRange;
+    draw.model->createBoundingShape(Vec3{d.x, range.minY, d.z},
+                                   Vec3{d.x + d.size, range.maxY + lift, d.z + d.size});
     draw.model->updateWorldBound();
 }
 
@@ -530,7 +505,6 @@ void DecalRenderer::updateInstance(const Draw &draw, const TerrainNode &node) {
     const auto &d = _instances[draw.decal].decal;
     const auto &layer = _asset->decalLayers()[d.layer];
     setLandscapeInstanceAttribute(draw.model, _scratch, "a_decalRegion", Vec4{d.x, d.z, d.size, static_cast<float>(d.layer)});
-    setLandscapeInstanceAttribute(draw.model, _scratch, "a_decalGrid", draw.grid);
     setLandscapeInstanceAttribute(draw.model, _scratch, "a_decalFade", Vec4{layer.heightScale, _instances[draw.decal].fade, 0, 0});
 }
 
@@ -546,7 +520,16 @@ IntrusivePtr<scene::Model> DecalRenderer::createModel() {
     return model;
 }
 
-void DecalRenderer::recycle(Draw &draw) {
+IntrusivePtr<scene::Model> DecalRenderer::acquireModel() {
+    if (_pool.empty()) {
+        return createModel();
+    }
+    auto model = std::move(_pool.back());
+    _pool.pop_back();
+    return model;
+}
+
+void DecalRenderer::releaseModel(Draw &draw) {
     draw.model->setEnabled(false);
     _pool.push_back(std::move(draw.model));
 }

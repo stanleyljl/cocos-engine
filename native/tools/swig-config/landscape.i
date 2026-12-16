@@ -27,6 +27,7 @@ using namespace cc;
 // Shared native data stays internal; retain only the existing debug-data binding.
 %ignore cc::landscape::LandscapePoint;
 %ignore cc::landscape::LandscapeRegion;
+%ignore cc::landscape::LandscapeBounds;
 %ignore cc::landscape::LandscapeGridParams;
 %ignore cc::landscape::HeightRange;
 %ignore cc::landscape::LandscapeQueryTile;

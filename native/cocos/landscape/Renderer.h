@@ -106,11 +106,12 @@ private:
     // Terrain models.
     void syncTerrainModels(const RenderTree &tree, const RenderTree::Changes &changes);
     bool collectNodeModels(const QuadNode &node, const LandscapeRegion &region, bool renderable, const geometry::Frustum &frustum, bool shadow, ccstd::vector<const scene::Model *> &models) const;
-    LandscapeGridParams resolveGridParams(const QuadNode &node, uint32_t pageTableSlot, uint8_t edgeMask);
-    void updateModel(scene::Model *model, const QuadNode &node, const LandscapeGridParams &gridParams);
-    void updateModelBounds(scene::Model *model, const QuadNode &node);
+    LandscapeGridParams resolveGridParams(NodeAddress address, const LandscapeRegion &region, uint32_t pageTableSlot, uint8_t edgeMask);
+    void updateModel(scene::Model *model, const LandscapeBounds &bounds, const LandscapeGridParams &gridParams);
+    void updateModelBounds(scene::Model *model, const LandscapeBounds &bounds);
     IntrusivePtr<scene::Model> createModel();
-    void recycleModel(GridDraw &draw);
+    IntrusivePtr<scene::Model> acquireModel();
+    void releaseModel(GridDraw &draw);
 
     // Materials and bindings.
     std::array<Material *, 4> surfaceMaterials() const;

@@ -10,7 +10,10 @@ declare global {
 // Diagnostics default on independently of the engine's debug mode. Errors,
 // operational warnings and visual debug controls do not depend on this switch.
 export const LANDSCAPE_DEBUG = globalThis.CC_LANDSCAPE_DEBUG ?? true;
-export const VERTS_PER_NODE_SIDE = 17;
+// L0 has one metre per cell. Coarser nodes double the spacing at each level.
+export const CELLS_PER_NODE_SIDE = 16;
+export const DECAL_CELLS_PER_SIDE = 16;
+export const VERTS_PER_NODE_SIDE = CELLS_PER_NODE_SIDE + 1;
 export const LOD_DISTANCE_RATIO = 2;
 export const MORPH_START_RATIO = 0.70;
 export const SOURCE_TILE_RESOLUTION = 129;
@@ -29,9 +32,10 @@ export const DECAL_LIBRARY_MAX = 32;
 export const DECAL_INSTANCE_MAX = 512;
 export const VT_PAGE_INTERIOR = 256;
 export const VT_NORMAL_SOURCE_COUNT = 4;
-// Fade side projections in only on cliffs; CPU culling uses the same start angle.
-export const TRIPLANAR_START_NORMAL_Y = Math.cos(55 * Math.PI / 180);
-export const TRIPLANAR_FULL_NORMAL_Y = Math.cos(60 * Math.PI / 180);
+// cos(55°) and cos(60°), shared with the VT compose shader.
+export const TRIPLANAR_START_NORMAL_Y = 0.573576436351046;
+export const TRIPLANAR_START_SLOPE = 1.428148006742114; // tan(55 degrees)
+export const TRIPLANAR_FULL_NORMAL_Y = 0.5;
 export const VT_NORMAL_DETAIL_MIN_LEVEL = 6;
 export const VT_PAGE_BORDER = 8;
 export const VT_MIP_LEVELS = 3;
@@ -43,10 +47,11 @@ export const VT_ATLAS_SIZE = VT_PAGE_RES * 16;
 export const VT_PAGE_UPDATE_BUDGET = 8;
 export const VT_PAGES_PER_SIDE = VT_ATLAS_SIZE / VT_PAGE_RES;
 export const VT_PAGE_COUNT = VT_PAGES_PER_SIDE * VT_PAGES_PER_SIDE;
+export const VT_CLIFF_FLAG = 128; // High bit of the RG8 page table's level byte.
 
 // Match native static assertions once when loading the module. These constrain
 // layouts shared with Effects, independent of the selected device capacity.
-if ((MATERIAL_LIBRARY_MAX + DECAL_INSTANCE_MAX + DECAL_LIBRARY_MAX + 6) * 16 > 16384
+if ((MATERIAL_LIBRARY_MAX + DECAL_INSTANCE_MAX + DECAL_LIBRARY_MAX + 3) * 16 > 16384
     || DECAL_INSTANCE_MAX % 2 !== 0
     || SOURCE_HEIGHT_BORDER * VT_PAGE_INTERIOR < (SOURCE_TILE_RESOLUTION - 1) * VT_PAGE_BORDER
     || SOURCE_NORMAL_BORDER * VT_PAGE_INTERIOR < 2 * (SOURCE_TILE_RESOLUTION - 1) * VT_PAGE_BORDER

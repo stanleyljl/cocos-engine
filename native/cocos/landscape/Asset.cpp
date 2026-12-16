@@ -120,6 +120,11 @@ bool LandscapeAsset::Manifest::readDimensions() {
         CC_LOG_WARNING("[Landscape] invalid heightmap dimensions in '%s'", manifestPath.c_str());
         return false;
     }
+    if (parsed.nodeSize(0) != config::CELLS_PER_NODE_SIDE) {
+        CC_LOG_WARNING("[Landscape] '%s' requires sectorSize = %d * 2^maxTileLevel for 1 m L0 cells",
+                       manifestPath.c_str(), config::CELLS_PER_NODE_SIDE);
+        return false;
+    }
     return true;
 }
 

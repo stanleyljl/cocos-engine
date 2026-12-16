@@ -57,9 +57,7 @@ class DecalRenderer {
 public:
     struct TerrainNode {
         uint64_t nodeKey{0};
-        LandscapeRegion region;
-        float minY{0};
-        float maxY{0};
+        LandscapeBounds bounds;
         LandscapeGridParams gridParams;
     };
 
@@ -76,7 +74,7 @@ public:
     std::optional<LandscapeRegion> removeDecal(uint32_t id);
 
     // Displaced geometry and visibility.
-    // Committed terrain changes update only the affected node's bindings.
+    void addNode(const TerrainNode &node);
     void updateNode(const TerrainNode &node);
     void removeNode(uint64_t nodeKey);
     // Camera motion changes visibility/fade, never the fixed decal lattice.
@@ -105,7 +103,6 @@ private:
     struct Draw {
         IntrusivePtr<scene::Model> model;
         uint32_t decal{0};
-        Vec4 grid;
     };
     struct Instance {
         LandscapeAsset::Decal decal;
@@ -113,10 +110,6 @@ private:
         Vec3 center;
         float fade{0};
         bool active{false};
-        int firstX{0};
-        int firstZ{0};
-        int columns{0};
-        ccstd::vector<Vec4> grids;
     };
     // Draw ownership follows the committed terrain cut and live decal instances.
     struct NodeDraws {
@@ -126,12 +119,14 @@ private:
 
     // Instances and models.
     void initializeInstance(Instance &instance);
+    bool updateInstanceView(Instance &instance, const Vec3 &localView);
     void appendDecal(NodeDraws &node, uint32_t decal);
     void updateBinding(const Draw &draw, const TerrainNode &node);
     void updateBounds(const Draw &draw, const TerrainNode &node);
     void updateInstance(const Draw &draw, const TerrainNode &node);
     IntrusivePtr<scene::Model> createModel();
-    void recycle(Draw &draw);
+    IntrusivePtr<scene::Model> acquireModel();
+    void releaseModel(Draw &draw);
     void compilePipelines();
 
     IntrusivePtr<Node> _node;

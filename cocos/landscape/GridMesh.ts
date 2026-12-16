@@ -4,7 +4,7 @@ import { Attribute, AttributeName, BufferInfo, BufferUsageBit, Device, Format, M
 import * as config from './Config';
 
 export class GridMesh {
-    public static create (device: Device, cells = config.VERTS_PER_NODE_SIDE - 1): RenderingSubMesh {
+    public static create (device: Device, cells = config.CELLS_PER_NODE_SIDE): RenderingSubMesh {
         const n = cells + 1;
         const vertices = new Float32Array(n * n * 2);
         for (let z = 0; z < n; ++z) {

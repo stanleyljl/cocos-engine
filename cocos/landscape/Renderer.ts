@@ -11,8 +11,8 @@ import { Pass } from '../render-scene/core/pass';
 import { RenderScene } from '../render-scene/core/render-scene';
 import { Node } from '../scene-graph/node';
 import { LandscapeAsset } from './Asset';
-import { LandscapeData, LandscapeDebugData, LandscapeGridParams, LandscapeRegion, NodeAddress, NodeKey, QuadNode, VTPageLayout } from './Data';
-import { bindLandscapeModelTextures, DecalRenderer, setLandscapeInstanceAttribute } from './DecalRenderer';
+import { LandscapeBounds, LandscapeData, LandscapeDebugData, LandscapeGridParams, LandscapeRegion, NodeAddress, NodeKey, QuadNode } from './Data';
+import { bindLandscapeModelTextures, DecalRenderer, setLandscapeInstanceAttribute, TerrainNode } from './DecalRenderer';
 import { GridMesh } from './GridMesh';
 import { MaterialLibrary } from './MaterialLibrary';
 import { LandscapeResidency } from './Residency';
@@ -99,7 +99,7 @@ export class LandscapeRenderer {
             return false;
         }
         this._atlasSize = side * config.VT_PAGE_RES;
-        this._mesh = GridMesh.create(device, 16);
+        this._mesh = GridMesh.create(device, config.CELLS_PER_NODE_SIDE);
         const filtered = FormatFeatureBit.SAMPLED_TEXTURE | FormatFeatureBit.LINEAR_FILTER;
         const heightUnorm = (device.getFormatFeatures(Format.R16_UNORM) & filtered) === filtered;
         this._solid = createLandscapeMaterial(false, heightUnorm);
@@ -315,43 +315,45 @@ export class LandscapeRenderer {
         for (const key of changes.removed) {
             const draw = this._draws.get(key);
             if (draw) {
-                this.recycleModel(draw);
+                this.releaseModel(draw);
                 this._draws.delete(key);
             }
             this._decals.removeNode(key);
         }
-        const updateDraw = (renderable: RenderTreeNode, draw: GridDraw): void => {
-            const key = renderable.geometry.address().key();
+        const updateDraw = (renderable: RenderTreeNode, draw: GridDraw): TerrainNode => {
             if (table.update(draw.pageTableSlot, renderable.material, this._vt!)) {
                 changed.push(draw.pageTableSlot);
             }
             const node = renderable.geometry;
-            const params = this.resolveGridParams(node, draw.pageTableSlot, renderable.edgeMask);
+            const address = node.address();
+            const bounds: LandscapeBounds = {
+                region: this._data.nodeRegion(address),
+                heightRange: { minY: node.minY, maxY: node.maxY },
+            };
+            const params = this.resolveGridParams(address, bounds.region, draw.pageTableSlot, renderable.edgeMask);
             draw.params = params;
-            this.updateModel(draw.model, node, params);
-            const region = this._data.nodeRegion(node.address());
-            this._decals.updateNode({ nodeKey: key, region, minY: node.minY, maxY: node.maxY, gridParams: params });
+            this.updateModel(draw.model, bounds, params);
+            return { nodeKey: address.key(), bounds, gridParams: params };
         };
         for (const key of changes.added) {
             const renderable = tree.findRenderable(NodeAddress.fromKey(key))!;
-            const draw = { model: this._pool.pop() || this.createModel(), pageTableSlot: table.allocate(), params: new LandscapeGridParams() };
+            const draw = { model: this.acquireModel(), pageTableSlot: table.allocate(), params: new LandscapeGridParams() };
             this._draws.set(key, draw);
-            updateDraw(renderable, draw);
+            this._decals.addNode(updateDraw(renderable, draw));
         }
         for (const key of changes.updated) {
             const renderable = tree.findRenderable(NodeAddress.fromKey(key))!;
             const draw = this._draws.get(key)!;
-            updateDraw(renderable, draw);
+            this._decals.updateNode(updateDraw(renderable, draw));
         }
         table.upload(changed);
     }
 
-    private resolveGridParams (node: QuadNode, pageTableSlot: number, edgeMask: number): LandscapeGridParams {
+    private resolveGridParams (address: NodeAddress, region: LandscapeRegion, pageTableSlot: number, edgeMask: number): LandscapeGridParams {
         const result = new LandscapeGridParams();
-        const region = this._data.nodeRegion(node.address());
-        result.grid.set(region.x, region.z, region.size, node.level);
+        result.grid.set(region.x, region.z, region.size, address.level);
         result.mapping.set(pageTableSlot, edgeMask, 0, 0);
-        const tile = this._residency.resolve(node.address());
+        const tile = this._residency.resolve(address);
         if (tile.layer < 0) {
             throw new Error('Landscape unprepared exact height source');
         }
@@ -359,15 +361,15 @@ export class LandscapeRenderer {
         return result;
     }
 
-    private updateModel (model: Model, node: QuadNode, gridParams: LandscapeGridParams): void {
+    private updateModel (model: Model, bounds: LandscapeBounds, gridParams: LandscapeGridParams): void {
         applyGridParams(model, this._scratch, gridParams);
         model.enabled = true;
-        this.updateModelBounds(model, node);
+        this.updateModelBounds(model, bounds);
     }
 
-    private updateModelBounds (model: Model, node: QuadNode): void {
-        const region = this._data.nodeRegion(node.address());
-        model.createBoundingShape(new Vec3(region.x, node.minY, region.z), new Vec3(region.x + region.size, node.maxY, region.z + region.size));
+    private updateModelBounds (model: Model, bounds: LandscapeBounds): void {
+        const { region, heightRange } = bounds;
+        model.createBoundingShape(new Vec3(region.x, heightRange.minY, region.z), new Vec3(region.x + region.size, heightRange.maxY, region.z + region.size));
         model.updateWorldBound();
     }
 
@@ -384,7 +386,11 @@ export class LandscapeRenderer {
         return model;
     }
 
-    private recycleModel (draw: GridDraw): void {
+    private acquireModel (): Model {
+        return this._pool.pop() ?? this.createModel();
+    }
+
+    private releaseModel (draw: GridDraw): void {
         draw.model.enabled = false;
         this._pool.push(draw.model);
         this._vt!.pageTable().release(draw.pageTableSlot);
@@ -420,12 +426,10 @@ export class LandscapeRenderer {
 
     private updateMaterialProperties (): void {
         const terrain = new Vec4(this._data.heightScale, this._data.heightBias, this._debugData.lodColor ? 1 : 0, this._debugData.showRanges ? 1 : 0);
-        const layout = new VTPageLayout(this._data.sectorSize);
+        const sectorParams = new Vec4(this._data.sectorSize, 1 / this._atlasSize, this._atlasSize / config.VT_PAGE_RES, this._holeMode === 0 ? 0 : 1);
         for (const material of this.surfaceMaterials()) {
-            material.setProperty('holeParams', new Vec4(this._holeMode === 0 ? 0 : 1, 0, 0, 0));
             material.setProperty('terrainParams', terrain);
-            material.setProperty('sectorParams', new Vec4(this._data.sectorSize, layout.pageSize(0), 0, 0));
-            material.setProperty('vtLayout', new Vec4(this._atlasSize, config.VT_PAGE_RES, config.VT_PAGE_BORDER, config.VT_FILTER_MARGIN));
+            material.setProperty('sectorParams', sectorParams);
         }
         for (const material of this._decals.materials()) {
             material.setProperty('decalControl', new Vec4(this._debugData.decal3DEnabled ? 1 : 0, 0, 0, 0));
@@ -436,7 +440,7 @@ export class LandscapeRenderer {
     private updateMorphCameraProperty (): void {
         const p = this._viewPosition;
         for (const material of this.surfaceMaterials()) {
-            material.setProperty('morphCameraPos', new Vec4(p.x, p.y, p.z, 0));
+            material.setProperty('morphCameraPos', new Vec4(p.x, p.y, p.z, this._debugData.showCliff ? 1 : 0));
         }
     }
 

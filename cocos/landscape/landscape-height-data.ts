@@ -2,13 +2,11 @@
 import { JSB } from 'internal:constants';
 import downloader from '../asset/asset-manager/downloader';
 import zlib from '../../external/compression/zlib.min';
-import { SOURCE_HEIGHT_BORDER, SOURCE_TILE_RESOLUTION } from './Config';
+import { CELLS_PER_NODE_SIDE, MAX_LOD_LEVELS, MAX_SECTOR_COUNT, SOURCE_HEIGHT_BORDER, SOURCE_TILE_RESOLUTION } from './Config';
 
 declare const jsb: any;
 
 export const LANDSCAPE_TILE_RESOLUTION = SOURCE_TILE_RESOLUTION;
-// Total X * Z sectors; must match native Config.h and the importer.
-const MAX_SECTOR_COUNT = 64;
 
 /** CPU-only description of the finest source grid. */
 export interface LandscapeHeightLayout {
@@ -89,12 +87,14 @@ export function parseLandscapeHeightLayout (manifest: any): LandscapeHeightLayou
     const { sectorCount, maxTileLevel, minTileLevel, sectorSize, heightScale, heightBias, files } = manifest;
     if (!Array.isArray(sectorCount) || sectorCount.length !== 2
         || !sectorCount.every((v: number) => Number.isInteger(v) && v > 0)
-        || !Number.isInteger(maxTileLevel) || maxTileLevel < 0 || maxTileLevel > 8
+        || !Number.isInteger(maxTileLevel) || maxTileLevel < 0 || maxTileLevel >= MAX_LOD_LEVELS
         || !Number.isInteger(minTileLevel) || minTileLevel < 0 || minTileLevel > maxTileLevel
-        || typeof sectorSize !== 'number' || sectorSize <= 0
         || typeof heightScale !== 'number' || heightScale <= 0 || typeof heightBias !== 'number'
         || !files || typeof files !== 'object') {
         throw new Error('Invalid Landscape height manifest');
+    }
+    if (sectorSize !== CELLS_PER_NODE_SIDE * 2 ** maxTileLevel) {
+        throw new Error('Landscape requires sectorSize = 16 * 2^maxTileLevel for 1 m L0 cells');
     }
     if (sectorCount[0] * sectorCount[1] > MAX_SECTOR_COUNT) {
         throw new Error(`Landscape sector count must not exceed ${MAX_SECTOR_COUNT}`);

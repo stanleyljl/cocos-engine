@@ -7,12 +7,10 @@ CCEffect %{
       frag: landscape-fs
       properties:
         mainColor: { value: [1, 1, 1, 1], linear: true, editor: { type: color } }
-        holeParams: { value: [0, 0, 0, 0] }
         holeSplatmap: { sampler: { minFilter: point, magFilter: point, mipFilter: none, addressU: clamp, addressV: clamp, addressW: clamp } }
         terrainParams: { value: [3000, 0, 0, 0] }
-        sectorParams: { value: [1, 1, 0, 0] }
+        sectorParams: { value: [1, 1, 1, 0] }
         morphCameraPos: { value: [0, 0, 0, 0] }
-        vtLayout: { value: [4352, 272, 8, 4] }
         vtPageMap: { value: black, sampler: { minFilter: point, magFilter: point, mipFilter: none, addressU: clamp, addressV: clamp, addressW: clamp } }
         vtAlbedo: { value: white, sampler: { minFilter: linear, magFilter: linear, mipFilter: linear, addressU: clamp, addressV: clamp, addressW: clamp } }
         vtNormalRoughness: { value: white, sampler: { minFilter: linear, magFilter: linear, mipFilter: linear, addressU: clamp, addressV: clamp, addressW: clamp } }
@@ -53,23 +51,19 @@ CCEffect %{
 }%
 
 CCProgram landscape-uniforms %{
-  // L0-L8; maximum sector size = 4096 m at 1 m finest-grid spacing.
-  // Must match config::MAX_LOD_LEVELS in Config.h.
-  #define LANDSCAPE_MAX_LOD_LEVELS 9
-  // Must match config::SOURCE_TILE_RESOLUTION.
+  // Fixed source layout checked against Config.h and Config.ts.
   #define LANDSCAPE_TILE_RESOLUTION 129
-  // Must match config::SOURCE_HEIGHT_BORDER; height interiors keep the same grid.
   #define LANDSCAPE_HEIGHT_BORDER 4
   #define LANDSCAPE_HEIGHT_RESOLUTION (LANDSCAPE_TILE_RESOLUTION + 2 * LANDSCAPE_HEIGHT_BORDER)
+  // Must match config::MAX_LOD_LEVELS in Config.h.
+  #define LANDSCAPE_MAX_LOD_LEVELS 9
   uniform Constants {
     vec4 mainColor;
     vec4 terrainParams; // height scale/bias, LOD color flag, range flag
-    vec4 sectorParams; // sector size, finest VT page size, unused ZW
-    vec4 morphCameraPos;
-    vec4 vtLayout; // atlas size, slot size, border, coarsest-mip filter margin in base texels
+    vec4 sectorParams; // sector size, inverse atlas size, slots per side, fragment hole discard
+    vec4 morphCameraPos; // xyz: morph camera position, w: show cliff overlay
     // Effect reflection requires a literal array length; keep it equal to LANDSCAPE_MAX_LOD_LEVELS.
     vec4 lodMorph[9];
-    vec4 holeParams; // 0 = vertex NaN, 1 = fragment discard
   };
 }%
 
@@ -87,9 +81,10 @@ CCProgram landscape-hole-sampling %{
   #if __VERSION__ >= 300
     uniform highp usampler2DArray holeSplatmap;
     bool landscapeHole(vec2 localXZ, vec4 region, bool vertexSample) {
-      vec2 grid = clamp((localXZ - region.xy) / region.z, vec2(0.0), vec2(1.0)) * (float(LANDSCAPE_TILE_RESOLUTION) - 1.0);
+      const int lastTexel = LANDSCAPE_TILE_RESOLUTION - 1;
+      vec2 grid = clamp((localXZ - region.xy) / region.z, vec2(0.0), vec2(1.0)) * float(lastTexel);
       // Vertices use aligned point samples. Fragments/physics use the cell's minimum corner.
-      ivec2 p = vertexSample ? ivec2(floor(grid + 0.5)) : min(ivec2(floor(grid)), ivec2(LANDSCAPE_TILE_RESOLUTION - 2));
+      ivec2 p = vertexSample ? ivec2(floor(grid + 0.5)) : min(ivec2(floor(grid)), ivec2(lastTexel - 1));
       return (texelFetch(holeSplatmap, ivec3(p, int(region.w + 0.5)), 0).r & 32768u) != 0u;
     }
   #endif
@@ -103,7 +98,7 @@ CCProgram landscape-hole-fragment %{
   #endif
   void discardLandscapeHole() {
     #if __VERSION__ >= 300
-      if (holeParams.x > 0.5 && landscapeHole(v_holeXZ, v_holeRegion, false)) {
+      if (sectorParams.w > 0.5 && landscapeHole(v_holeXZ, v_holeRegion, false)) {
         discard;
       }
     #endif
@@ -145,7 +140,7 @@ CCProgram landscape-vertex %{
     // Keep the shared surface input unchanged; reconstruct XYZ on return.
     vec2 localXZ = In.position.xy;
   #if LANDSCAPE_WIREFRAME && !LANDSCAPE_SHADOW_PASS
-    float wireCells = 16.0;
+    const float wireCells = float(LANDSCAPE_CELLS_PER_NODE_SIDE);
     // GridMesh uses (a,c,b), (b,c,d). This three-colouring gives each
     // triangle all three barycentric corners without duplicating vertices.
     // Derive from the original lattice so edges follow the final geometry.
@@ -183,7 +178,7 @@ CCProgram landscape-vertex %{
       v_holeRegion = vec4(0.0, 0.0, 1.0, 0.0);
       #if USE_INSTANCING
         v_holeRegion = a_tileInst;
-        if (holeParams.x < 0.5 && landscapeHole(localXZ, a_tileInst, true)) {
+        if (sectorParams.w < 0.5 && landscapeHole(localXZ, a_tileInst, true)) {
           height = uintBitsToFloat(0x7fc00000u);
         }
       #endif

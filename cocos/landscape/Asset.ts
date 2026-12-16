@@ -172,6 +172,7 @@ class Manifest {
         data.heightScale = manifest.heightScale;
         data.heightBias = manifest.heightBias;
         requireValue(data.valid() && number(data.sectorSize) && number(data.heightScale) && number(data.heightBias), 'Invalid dimensions');
+        requireValue(data.nodeSize(0) === config.CELLS_PER_NODE_SIDE, 'Landscape requires sectorSize = 16 * 2^maxTileLevel for 1 m L0 cells');
     }
 
     private readHeightRanges (): void {

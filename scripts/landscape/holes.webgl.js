@@ -20,7 +20,7 @@ try {
             + shader.defines.map(d => '#define ' + d.name + ' ' + (defines[d.name] ?? d.default ?? d.range?.[0] ?? 0)).join('\n') + '\n';
         gl.deleteProgram(link(prefix + shader.glsl3.vert, prefix + shader.glsl3.frag)); variants++;
     }
-    const common = 'precision highp float;precision highp int;precision highp sampler2DArray;\n#define LANDSCAPE_TILE_RESOLUTION 129\n#define LANDSCAPE_HEIGHT_BORDER 4\n#define LANDSCAPE_HEIGHT_RESOLUTION 137\nuniform vec4 holeParams;\n';
+    const common = 'precision highp float;precision highp int;precision highp sampler2DArray;\nuniform vec4 sectorParams;\n';
     const vertex = common + '#define USE_INSTANCING 1\n#define LANDSCAPE_SHADOW_PASS 0\n#define LANDSCAPE_WIREFRAME 0\n#define LANDSCAPE_HEIGHT_UNORM 0\n#define CCGetWorldMatrix(m) m = mat4(1.0)\n'
         + 'uniform vec4 terrainParams,morphCameraPos,decalControl,lodMorph[9];\n'
         + 'struct SurfacesStandardVertexIntermediate {vec3 position;vec3 normal;vec4 tangent;vec2 texCoord;};\n'
@@ -53,7 +53,7 @@ try {
     const mask = new Uint16Array(129*129).fill(31 | (30<<5) | (31<<10));
     const holes = texture('holeSplatmap', 1, gl.R16UI, gl.UNSIGNED_SHORT, gl.RED_INTEGER, mask);
     const draw = mode => {
-        gl.useProgram(p); uniform('holeParams', mode,0,0,0);
+        gl.useProgram(p); uniform('sectorParams', 16,1/272,1,mode);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, holes);
         gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,0,129,129,1,gl.RED_INTEGER,gl.UNSIGNED_SHORT,mask);
         gl.viewport(0,0,64,64); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES,0,grid.length/2);

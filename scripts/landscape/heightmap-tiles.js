@@ -9,8 +9,8 @@ const DEFAULT_SECTOR_SIZE = 4096;
 const MAX_SECTOR_COUNT = 64;
 const DEFAULT_TILE_SIZE = 129;
 const HEIGHT_BORDER = 4;
-const DEFAULT_MAX_TILE_LEVEL = 5;
-const DEFAULT_MIN_TILE_LEVEL = 0;
+const L0_NODE_SIZE = 16; // 16 terrain cells at one metre each.
+const FINEST_SOURCE_LEVEL = Math.log2((DEFAULT_TILE_SIZE - 1) / L0_NODE_SIZE);
 const DEFAULT_HEIGHT_SCALE = 2000;
 const DEFAULT_HEIGHT_BIAS = 0;
 const HEIGHT_MAX = 0xffff;
@@ -149,9 +149,9 @@ Layout options:
   --sectors-x <n>     Sector count on X (default: 1)
   --sectors-y <n>     Sector count on Y (default: 1)
                       Total sectors (X * Y) must not exceed ${MAX_SECTOR_COUNT}
-  --sector-size <m>   Sector size in meters (default: 4096)
-  --max-tile-level <n>     Quadtree levels L0..Ln (default: 5)
-  --min-tile-level <n> Finest level with a generated tile (default: 0).
+  --sector-size <m>   Sector size in meters, power of two from 128 to 4096 (default: 4096)
+  --max-tile-level <n> Must equal log2(sector-size / 16) (derived if omitted)
+  --min-tile-level <n> Finest level with a generated tile (default: 3).
                       Levels finer than this (L0..n-1) get NO height tile
                       and share the finest available source grid at L<n>.
   --height-scale <m>  Physical height range represented by uint16 (default: 2000)
@@ -327,32 +327,20 @@ function generate (rawOptions) {
         fail(`Landscape sector count must not exceed ${MAX_SECTOR_COUNT}`);
     }
     const sectorSize = intOption(options, 'sectorSize', DEFAULT_SECTOR_SIZE);
-    if (2 ** Math.floor(Math.log2(sectorSize)) !== sectorSize) {
-        fail('--sector-size must be a power of two');
+    if (sectorSize < DEFAULT_TILE_SIZE - 1 || sectorSize > L0_NODE_SIZE * 2 ** 8 || !Number.isInteger(Math.log2(sectorSize))) {
+        fail('--sector-size must be a power of two from 128 to 4096 for a one-meter height source');
     }
     const tileSize = DEFAULT_TILE_SIZE;
-    const maxTileLevel = intOption(options, 'maxTileLevel', DEFAULT_MAX_TILE_LEVEL, 0);
-    if (maxTileLevel > 8) {
-        fail('--max-tile-level must be <= 8');
+    const maxTileLevel = Math.log2(sectorSize / L0_NODE_SIZE);
+    if (intOption(options, 'maxTileLevel', maxTileLevel, 0) !== maxTileLevel) {
+        fail(`--sector-size ${sectorSize} requires --max-tile-level ${maxTileLevel} for 1 m L0 cells`);
     }
-    const minTileLevel = intOption(options, 'minTileLevel', DEFAULT_MIN_TILE_LEVEL, 0);
+    const minTileLevel = intOption(options, 'minTileLevel', FINEST_SOURCE_LEVEL, 0);
     const heightScale = numberOption(options, 'heightScale', DEFAULT_HEIGHT_SCALE);
     const heightBias = numberOption(options, 'heightBias', DEFAULT_HEIGHT_BIAS);
 
-    if (sectorSize % (1 << maxTileLevel) !== 0) {
-        fail('--sector-size must be divisible by 2^max-tile-level');
-    }
-    if (minTileLevel > maxTileLevel) {
-        fail('--min-tile-level must be <= --max-tile-level');
-    }
-    // Only tile-generating levels (>= minTileLevel) need an integer source
-    // sample step; finer levels have no tile and only need per-node bounds.
-    for (let level = minTileLevel; level <= maxTileLevel; ++level) {
-        const divisions = 1 << (maxTileLevel - level);
-        const nodeSize = sectorSize / divisions;
-        if (nodeSize % (tileSize - 1) !== 0) {
-            fail(`Level L${level} does not have an integer source sample step`);
-        }
+    if (minTileLevel < FINEST_SOURCE_LEVEL || minTileLevel > maxTileLevel) {
+        fail(`--min-tile-level must be between ${FINEST_SOURCE_LEVEL} and ${maxTileLevel} for a one-meter height source`);
     }
 
     const outParent = path.resolve(options.out || path.join('assets', 'landscape'));
@@ -393,7 +381,7 @@ function generate (rawOptions) {
 
     let totalTiles = 0;
     // Per-level, per-node quantized height bounds (row-major iz*nx+ix, global
-    // per-level coords). L0 (finest) bounds come from each tile; coarser levels
+    // per-level coords). L0 bounds come directly from the source; coarser levels
     // are merged bottom-up below so a node's box encloses its whole subtree.
     const bounds = [];
     for (let level = 0; level <= maxTileLevel; ++level) {

@@ -25,7 +25,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include "base/Log.h"
@@ -67,7 +66,8 @@ bool VTCapacityQuery::canPrepare(const ccstd::vector<VTPageAddress> &pages, cons
     const auto canCompose = [&](VTPageAddress page) {
         const auto [entry, inserted] = _pageSources.try_emplace(page.key());
         if (inserted) {
-            _renderer.selectSources(page, true, true).appendTo(entry->second);
+            // Triplanar uses the same sources. Only composition needs the slope test.
+            _renderer.selectSources(page, true, false).appendTo(entry->second);
         }
         const auto additional = std::count_if(entry->second.begin(), entry->second.end(), [&](NodeAddress source) {
             return !containsSource(source);
@@ -150,18 +150,19 @@ void VTPageTable::release(uint32_t slot) {
 
 bool VTPageTable::update(uint32_t slot, const VTGridMapping &mapping, const VTRenderer &renderer) {
     CC_ASSERT(slot < _nextSlot);
-    std::array<uint8_t, VTGridMapping::CELL_COUNT> physicalSlots{};
-    CC_ASSERT(mapping.pages.size() <= physicalSlots.size());
+    std::array<Entry, VTGridMapping::CELL_COUNT> pages;
+    CC_ASSERT(mapping.pages.size() <= pages.size());
     for (size_t i = 0; i < mapping.pages.size(); ++i) {
         const int physical = renderer.resolve(mapping.pages[i]);
         CC_ASSERTF(physical >= 0, "[Landscape] exact VT page must be published before drawing");
-        physicalSlots[i] = static_cast<uint8_t>(physical);
+        const auto flags = renderer.page(physical).cliff ? config::VT_CLIFF_FLAG : 0;
+        pages[i] = {static_cast<uint8_t>(physical), static_cast<uint8_t>(mapping.pages[i].level | flags)};
     }
     std::array<Entry, VTGridMapping::CELL_COUNT> encoded;
     for (size_t i = 0; i < mapping.cells.size(); ++i) {
         const uint8_t page = mapping.cells[i];
         CC_ASSERT(page < mapping.pages.size());
-        encoded[i] = {physicalSlots[page], static_cast<uint8_t>(mapping.pages[page].level)};
+        encoded[i] = pages[page];
     }
     const size_t offset = static_cast<size_t>(slot) * encoded.size();
     auto *destination = _entries.data() + offset;
@@ -174,29 +175,21 @@ bool VTPageTable::update(uint32_t slot, const VTGridMapping &mapping, const VTRe
     return true;
 }
 
-void VTPageTable::upload(ccstd::vector<uint32_t> slots) {
+void VTPageTable::upload(const ccstd::vector<uint32_t> &slots) {
     if (slots.empty()) {
         return;
     }
-    std::sort(slots.begin(), slots.end());
     ccstd::vector<gfx::BufferTextureCopy> copies;
     ccstd::vector<const uint8_t *> buffers;
     copies.reserve(slots.size());
     buffers.reserve(slots.size());
     constexpr uint32_t cells = VTGridMapping::CELL_COUNT;
-    for (size_t i = 0; i < slots.size(); ++i) {
-        CC_ASSERT(slots[i] < _nextSlot);
-        const uint32_t first = slots[i] * cells;
-        uint32_t width = cells;
-        // Adjacent tables share one upload, but never cross a texture row.
-        while (i + 1 < slots.size() && slots[i + 1] == slots[i] + 1 && slots[i + 1] * cells / _size == first / _size) {
-            ++i;
-            CC_ASSERT(slots[i] < _nextSlot);
-            width += cells;
-        }
+    for (const auto slot : slots) {
+        CC_ASSERT(slot < _nextSlot);
+        const uint32_t first = slot * cells;
         gfx::BufferTextureCopy copy;
         copy.texOffset = {static_cast<int32_t>(first % _size), static_cast<int32_t>(first / _size), 0};
-        copy.texExtent = {width, 1, 1};
+        copy.texExtent = {cells, 1, 1};
         copies.push_back(copy);
         buffers.push_back(reinterpret_cast<const uint8_t *>(_entries.data() + first));
     }
@@ -205,7 +198,7 @@ void VTPageTable::upload(ccstd::vector<uint32_t> slots) {
 
 uint32_t VTPageTable::requiredSize(uint32_t slotCount) const {
     constexpr uint32_t entries = VTGridMapping::CELL_COUNT;
-    uint32_t size = std::max(256U, _size);
+    uint32_t size = std::max(entries, _size);
     auto *device = Root::getInstance()->getDevice();
     while (static_cast<uint64_t>(size) * size < static_cast<uint64_t>(slotCount) * entries) {
         size *= 2;
@@ -231,7 +224,8 @@ bool VTRenderer::init(const LandscapeAsset &asset, LandscapeResidency &residency
     _mipGenerator = std::make_unique<VTPageMipGenerator>();
     const uint32_t side = atlasSize / config::VT_PAGE_RES;
     if (!initPages(asset, side * side) || !_pageTable.ensureCapacity(1) ||
-        !_composer->init(asset, residency, materials, decals, atlasSize, compressed) || !_mipGenerator->init(*_composer, compressed)) {
+        !_composer->init(asset, residency, materials, decals, atlasSize, compressed) ||
+        !_mipGenerator->init(*_composer, compressed)) {
         destroy();
         return false;
     }
@@ -291,7 +285,7 @@ void VTRenderer::destroy() {
     _pageTable.destroy();
     _pages.clear();
     _reservedSlots.clear();
-    _lookup.clear();
+    _pageToSlot.clear();
     _reservation = 0;
     _batch.clear();
     _sampler = nullptr;
@@ -345,7 +339,7 @@ bool VTRenderer::update(uint32_t budget) {
             continue;
         }
         ccstd::vector<NodeAddress> inputs;
-        selectSources(page, _refineFarDetail, _triplanarEnabled).appendTo(inputs);
+        selectSources(page, _refineFarDetail, false).appendTo(inputs);
         if (!_residency->canRequest(inputs)) {
             continue;
         }
@@ -381,8 +375,8 @@ bool VTRenderer::applyRequests() {
     constexpr uint32_t missing = std::numeric_limits<uint32_t>::max();
     _reservedSlots.clear();
     for (const auto address : pages) {
-        const auto found = _lookup.find(address.key());
-        if (found == _lookup.end()) {
+        const auto found = _pageToSlot.find(address.key());
+        if (found == _pageToSlot.end()) {
             _reservedSlots.push_back(missing);
             continue;
         }
@@ -411,14 +405,16 @@ uint32_t VTRenderer::renderPages(const ccstd::vector<VTPageAddress> &pages, uint
     // Compose each demanded page once, only when all of its inputs are resident.
     _batch.clear();
     for (const auto address : pages) {
-        const uint32_t slot = _lookup.at(address.key());
-        const auto &page = _pages[slot];
+        const uint32_t slot = _pageToSlot.at(address.key());
+        auto &page = _pages[slot];
         CC_ASSERT(page.lastReserved == _reservation);
         if (!page.needsComposition()) {
             continue;
         }
         VTPageInstance instance;
-        const auto inputs = selectSources(page.address, getRefineFarDetail(), getTriplanarEnabled());
+        auto inputs = selectSources(page.address, getRefineFarDetail(), true);
+        page.cliff = inputs.triplanar;
+        inputs.triplanar = page.cliff && getTriplanarEnabled();
         if (!_composer->prepareInputs(slot, region(page.address), inputs, *_residency, instance)) {
             continue;
         }
@@ -496,13 +492,13 @@ bool VTRenderer::ready() const {
 }
 
 bool VTRenderer::needsComposition(VTPageAddress address) const {
-    const auto it = _lookup.find(address.key());
-    return it == _lookup.end() || _pages[it->second].state != PageState::READY;
+    const auto it = _pageToSlot.find(address.key());
+    return it == _pageToSlot.end() || _pages[it->second].state != PageState::READY;
 }
 
 int VTRenderer::resolve(VTPageAddress address) const {
-    const auto it = _lookup.find(address.key());
-    if (it == _lookup.end()) {
+    const auto it = _pageToSlot.find(address.key());
+    if (it == _pageToSlot.end()) {
         return -1;
     }
     const auto &p = _pages[it->second];
@@ -532,7 +528,7 @@ VTPageSources VTRenderer::selectSources(VTPageAddress page, bool refineFarDetail
             result.normals[row * 2 + col] = {level, columns[col], rows[row]};
         }
     }
-    result.triplanar = triplanar && hasCliff(region(page));
+    result.triplanar = triplanar && hasCliff(result.splat);
     return result;
 }
 
@@ -592,7 +588,7 @@ bool VTRenderer::initPages(const LandscapeAsset &asset, uint32_t capacity) {
     }
     _pages.clear();
     _reservedSlots.clear();
-    _lookup.clear();
+    _pageToSlot.clear();
     _reservation = 0;
     _data = data;
     _asset = &asset;
@@ -626,12 +622,12 @@ int VTRenderer::allocate(VTPageAddress address) {
     }
     auto &p = _pages[slot];
     if (p.state != PageState::EMPTY) {
-        _lookup.erase(p.address.key());
+        _pageToSlot.erase(p.address.key());
     }
     p = Page{};
     p.address = address;
     p.state = PageState::UNCOMPOSED;
-    _lookup[address.key()] = static_cast<uint32_t>(slot);
+    _pageToSlot[address.key()] = static_cast<uint32_t>(slot);
     return slot;
 }
 
@@ -643,27 +639,10 @@ uint32_t VTRenderer::sourceLevel(float size) const {
     return level;
 }
 
-bool VTRenderer::hasCliff(LandscapeRegion region) const {
-    // Estimate slope from each region's height span and size, including gutters.
-    // This coarse classification can miss cliffs narrower than the region.
-    const float border = region.size * config::VT_PAGE_BORDER / config::VT_PAGE_INTERIOR;
-    uint32_t level = 0;
-    while (level < _data.maxTileLevel && _data.nodeSize(level) < region.size + 2 * border) {
-        ++level;
-    }
-    const auto first = _data.nodeAtClamped(level, {region.x - border, region.z - border});
-    const auto last = _data.nodeAtClamped(level, {region.x + region.size + border, region.z + region.size + border});
-    const float heightThreshold = _data.nodeSize(level) * std::sqrt(1.0F / (config::TRIPLANAR_START_NORMAL_Y * config::TRIPLANAR_START_NORMAL_Y) - 1.0F);
-    const auto &ranges = _asset->heightRanges()[level];
-    for (uint32_t z = first.z; z <= last.z; ++z) {
-        for (uint32_t x = first.x; x <= last.x; ++x) {
-            const auto &range = ranges[static_cast<size_t>(z) * _data.nodesX(level) + x];
-            if (range.maxY - range.minY > heightThreshold) {
-                return true;
-            }
-        }
-    }
-    return false;
+bool VTRenderer::hasCliff(NodeAddress node) const {
+    const auto &ranges = _asset->heightRanges()[node.level];
+    const auto &range = ranges[static_cast<size_t>(node.z) * _data.nodesX(node.level) + node.x];
+    return range.maxY - range.minY > _data.nodeSize(node.level) * config::TRIPLANAR_START_SLOPE;
 }
 
 

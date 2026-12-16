@@ -37,7 +37,10 @@ namespace cc {
 namespace landscape {
 namespace config {
 
-constexpr int VERTS_PER_NODE_SIDE = 17;
+// L0 has one metre per cell. Coarser nodes double the spacing at each level.
+constexpr int CELLS_PER_NODE_SIDE = 16;
+constexpr uint32_t DECAL_CELLS_PER_SIDE = 16;
+constexpr int VERTS_PER_NODE_SIDE = CELLS_PER_NODE_SIDE + 1;
 constexpr float LOD_DISTANCE_RATIO = 2.0F;
 constexpr float MORPH_START_RATIO = 0.70F;
 constexpr uint32_t SOURCE_TILE_RESOLUTION = 129;
@@ -62,8 +65,8 @@ constexpr uint32_t PAGE_UPLOAD_BUDGET = 8;
 constexpr uint32_t MATERIAL_LIBRARY_MAX = 32;
 constexpr uint32_t DECAL_LIBRARY_MAX = 32;
 constexpr uint32_t DECAL_INSTANCE_MAX = 512;
-// The compose block has one vec4 per material/instance/layer plus six parameters.
-static_assert((MATERIAL_LIBRARY_MAX + DECAL_INSTANCE_MAX + DECAL_LIBRARY_MAX + 6) * 16 <= 16384,
+// The compose block has one vec4 per material/instance/layer plus three parameters.
+static_assert((MATERIAL_LIBRARY_MAX + DECAL_INSTANCE_MAX + DECAL_LIBRARY_MAX + 3) * 16 <= 16384,
               "VT compose constants must fit a 16 KB uniform block");
 static_assert(DECAL_INSTANCE_MAX % 2 == 0, "Decal index pairs must fill RGBA8 texels");
 
@@ -72,6 +75,7 @@ constexpr uint32_t VT_PAGE_INTERIOR = 256;
 constexpr uint32_t VT_NORMAL_SOURCE_COUNT = 4; // 2x2 interiors; padded sources also cover filtering gutters.
 // Fade side projections from 55 to 60 degrees; CPU culling uses the same start angle.
 constexpr float TRIPLANAR_START_NORMAL_Y = 0.573576436351046F;
+constexpr float TRIPLANAR_START_SLOPE = 1.428148006742114F; // tan(55 degrees)
 constexpr float TRIPLANAR_FULL_NORMAL_Y = 0.5F;
 constexpr uint32_t VT_NORMAL_DETAIL_MIN_LEVEL = 6;
 constexpr uint32_t VT_PAGE_BORDER = 8;
@@ -87,6 +91,7 @@ constexpr uint32_t VT_ATLAS_SIZE = VT_PAGE_RES * 16;
 constexpr uint32_t VT_PAGE_UPDATE_BUDGET = 8;
 constexpr uint32_t VT_PAGES_PER_SIDE = VT_ATLAS_SIZE / VT_PAGE_RES;
 constexpr uint32_t VT_PAGE_COUNT = VT_PAGES_PER_SIDE * VT_PAGES_PER_SIDE;
+constexpr uint8_t VT_CLIFF_FLAG = 128; // High bit of the RG8 page table's level byte.
 static_assert(VT_PAGE_COUNT <= 256, "RG8 mappings store an 8-bit physical slot");
 static_assert(SOURCE_HEIGHT_BORDER * VT_PAGE_INTERIOR >= (SOURCE_TILE_RESOLUTION - 1) * VT_PAGE_BORDER,
               "Padded heights must cover VT gutters at page source precision");

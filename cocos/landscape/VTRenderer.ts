@@ -49,7 +49,8 @@ export class VTCapacityQuery {
             let inputs = this._pageSources.get(page.key());
             if (!inputs) {
                 inputs = [];
-                this._renderer.selectSources(page, true, true).appendTo(inputs);
+                // Triplanar uses the same sources. Only composition needs the slope test.
+                this._renderer.selectSources(page, true, false).appendTo(inputs);
                 this._pageSources.set(page.key(), inputs);
             }
             let additional = 0;
@@ -139,18 +140,19 @@ export class VTPageTable {
 
     // Returns whether the CPU mapping changed and needs uploading.
     public update (slot: number, mapping: ReadonlyVTGridMapping, renderer: VTRenderer): boolean {
-        const physical = mapping.pages.map((page) => {
+        const entries = mapping.pages.map((page) => {
             const index = renderer.resolve(page);
             if (index < 0) {
                 throw new Error('Exact VT page must be published before drawing');
             }
-            return index;
+            const flags = renderer.page(index).cliff ? config.VT_CLIFF_FLAG : 0;
+            return index | ((page.level | flags) << 8);
         });
         const encoded = new Uint8Array(VTGridMapping.CELL_COUNT * 2);
         for (let i = 0; i < mapping.cells.length; ++i) {
-            const page = mapping.cells[i];
-            encoded[i * 2] = physical[page];
-            encoded[i * 2 + 1] = mapping.pages[page].level;
+            const entry = entries[mapping.cells[i]];
+            encoded[i * 2] = entry & 0xff;
+            encoded[i * 2 + 1] = entry >>> 8;
         }
         const offset = slot * encoded.length;
         if (encoded.every((value, i) => value === this._entries[offset + i])) {
@@ -160,30 +162,22 @@ export class VTPageTable {
         return true;
     }
 
-    // Uploads unique slots; sorts the caller-owned batch in place.
-    public upload (slots: number[]): void {
+    public upload (slots: readonly number[]): void {
         if (!slots.length) {
             return;
         }
-        slots.sort((a, b) => a - b);
         const copies: BufferTextureCopy[] = [];
         const buffers: Uint8Array[] = [];
         const cells = VTGridMapping.CELL_COUNT;
-        for (let i = 0; i < slots.length; ++i) {
-            const first = slots[i] * cells;
-            let width = cells;
-            while (i + 1 < slots.length && slots[i + 1] === slots[i] + 1
-                && Math.floor(slots[i + 1] * cells / this._size) === Math.floor(first / this._size)) {
-                ++i;
-                width += cells;
-            }
+        for (const slot of slots) {
+            const first = slot * cells;
             const copy = new BufferTextureCopy();
             copy.texOffset.x = first % this._size;
             copy.texOffset.y = Math.floor(first / this._size);
-            copy.texExtent.width = width;
+            copy.texExtent.width = cells;
             copy.texExtent.height = 1;
             copies.push(copy);
-            buffers.push(this._entries.subarray(first * 2, (first + width) * 2));
+            buffers.push(this._entries.subarray(first * 2, (first + cells) * 2));
         }
         director.root!.device.copyBuffersToTexture(buffers, this.texture(), copies);
     }
@@ -193,7 +187,7 @@ export class VTPageTable {
     }
 
     private requiredSize (slotCount: number): number {
-        let size = Math.max(256, this._size);
+        let size = Math.max(VTGridMapping.CELL_COUNT, this._size);
         while (size * size < slotCount * VTGridMapping.CELL_COUNT) {
             size *= 2;
         }
@@ -211,6 +205,7 @@ export enum PageState {
 export class VTPage {
     public address = new VTPageAddress();
     public state = PageState.EMPTY;
+    public cliff = false; // Splat node classification, independent of the projection toggle.
     public lastReserved = 0;
     public needsComposition (): boolean {
         return this.state === PageState.UNCOMPOSED || this.state === PageState.OUTDATED;
@@ -238,7 +233,7 @@ export class VTRenderer {
     private _reservation = 0;
     private _pages: VTPage[] = [];
     private _reservedSlots: number[] = [];
-    private readonly _lookup = new Map<NodeKey, number>();
+    private readonly _pageToSlot = new Map<NodeKey, number>();
 
     private readonly _pageTable = new VTPageTable();
     private readonly _composer = new VTPageComposer();
@@ -307,7 +302,7 @@ export class VTRenderer {
         this._pageTable.destroy();
         this._pages = [];
         this._reservedSlots = [];
-        this._lookup.clear();
+        this._pageToSlot.clear();
     }
 
     // Page residency and composition.
@@ -361,7 +356,7 @@ export class VTRenderer {
                 continue;
             }
             const inputs: NodeAddress[] = [];
-            this.selectSources(page, this._refineFarDetail, this._triplanarEnabled).appendTo(inputs);
+            this.selectSources(page, this._refineFarDetail, false).appendTo(inputs);
             if (!this._residency.canRequest(inputs)) {
                 continue;
             }
@@ -390,7 +385,7 @@ export class VTRenderer {
         }
         ++this._reservation;
         this._reservedSlots = pages.map((address) => {
-            const slot = this._lookup.get(address.key());
+            const slot = this._pageToSlot.get(address.key());
             if (slot === undefined) {
                 return -1;
             }
@@ -415,12 +410,15 @@ export class VTRenderer {
         }
         const batch: VTPageInstance[] = [];
         for (const address of pages) {
-            const slot = this._lookup.get(address.key())!;
+            const slot = this._pageToSlot.get(address.key())!;
             const page = this._pages[slot];
             if (!page.needsComposition()) {
                 continue;
             }
-            const instance = this._composer.prepareInputs(slot, this.region(address), this.selectSources(address, this._refineFarDetail, this._triplanarEnabled), this._residency);
+            const inputs = this.selectSources(address, this._refineFarDetail, true);
+            page.cliff = inputs.triplanar;
+            inputs.triplanar = page.cliff && this._triplanarEnabled;
+            const instance = this._composer.prepareInputs(slot, this.region(address), inputs, this._residency);
             if (instance) {
                 batch.push(instance);
                 if (batch.length === maxPages) {
@@ -470,12 +468,12 @@ export class VTRenderer {
     }
 
     public needsComposition (address: VTPageAddress): boolean {
-        const slot = this._lookup.get(address.key());
+        const slot = this._pageToSlot.get(address.key());
         return slot === undefined || this._pages[slot].state !== PageState.READY;
     }
 
     public resolve (address: VTPageAddress): number {
-        const slot = this._lookup.get(address.key());
+        const slot = this._pageToSlot.get(address.key());
         if (slot === undefined) {
             return -1;
         }
@@ -506,7 +504,7 @@ export class VTRenderer {
                 result.normals[row * 2 + col] = this._data.nodeAtClamped(level, { x: (page.x + 0.25 + col * 0.5) * size, z: (page.z + 0.25 + row * 0.5) * size });
             }
         }
-        result.triplanar = triplanar && this.hasCliff(this.region(page));
+        result.triplanar = triplanar && this.hasCliff(result.splat);
         return result;
     }
 
@@ -596,13 +594,13 @@ export class VTRenderer {
         }
         const previous = this._pages[slot];
         if (previous.state !== PageState.EMPTY) {
-            this._lookup.delete(previous.address.key());
+            this._pageToSlot.delete(previous.address.key());
         }
         const page = new VTPage();
         page.address = address;
         page.state = PageState.UNCOMPOSED;
         this._pages[slot] = page;
-        this._lookup.set(address.key(), slot);
+        this._pageToSlot.set(address.key(), slot);
         return slot;
     }
 
@@ -614,26 +612,9 @@ export class VTRenderer {
         return level;
     }
 
-    private hasCliff (region: LandscapeRegion): boolean {
-        // Estimate slope from each region's height span and size, including gutters.
-        // This coarse classification can miss cliffs narrower than the region.
-        const border = region.size * config.VT_PAGE_BORDER / config.VT_PAGE_INTERIOR;
-        let level = 0;
-        while (level < this._data.maxTileLevel && this._data.nodeSize(level) < region.size + 2 * border) {
-            ++level;
-        }
-        const first = this._data.nodeAtClamped(level, { x: region.x - border, z: region.z - border });
-        const last = this._data.nodeAtClamped(level, { x: region.x + region.size + border, z: region.z + region.size + border });
-        const heightThreshold = this._data.nodeSize(level) * Math.sqrt(1 / (config.TRIPLANAR_START_NORMAL_Y * config.TRIPLANAR_START_NORMAL_Y) - 1);
-        const ranges = this._asset.heightRanges()[level];
-        for (let z = first.z; z <= last.z; ++z) {
-            for (let x = first.x; x <= last.x; ++x) {
-                const range = ranges[z * this._data.nodesX(level) + x];
-                if (range.maxY - range.minY > heightThreshold) {
-                    return true;
-                }
-            }
-        }
-        return false;
+    private hasCliff (node: NodeAddress): boolean {
+        const ranges = this._asset.heightRanges()[node.level];
+        const range = ranges[node.z * this._data.nodesX(node.level) + node.x];
+        return range.maxY - range.minY > this._data.nodeSize(node.level) * config.TRIPLANAR_START_SLOPE;
     }
 }

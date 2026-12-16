@@ -138,7 +138,7 @@ bool LandscapeRenderer::init(Node *node, scene::RenderScene *scene, LandscapeAss
 
     _node = node;
     _scene = scene;
-    _mesh = GridMesh::create(device, 16);
+    _mesh = GridMesh::create(device, config::CELLS_PER_NODE_SIDE);
     _heightUnorm = hasAllFlags(device->getFormatFeatures(gfx::Format::R16_UNORM), gfx::FormatFeature::SAMPLED_TEXTURE | gfx::FormatFeature::LINEAR_FILTER);
     _materialSolid = createLandscapeMaterial(false, _heightUnorm);
     _materialWire = createLandscapeMaterial(true, _heightUnorm);
@@ -417,74 +417,68 @@ void LandscapeRenderer::syncTerrainModels(const RenderTree &tree, const RenderTr
     for (const auto key : changes.removed) {
         const auto it = _draws.find(key);
         if (it != _draws.end()) {
-            recycleModel(it->second);
+            releaseModel(it->second);
             _draws.erase(it);
         }
         _decals->removeNode(key);
     }
     const auto updateDraw = [&](const RenderTree::Node &renderable, GridDraw &draw) {
-        const auto key = renderable.geometry.address().key();
         const auto &node = renderable.geometry;
+        const auto address = node.address();
+        const LandscapeBounds bounds{_data.nodeRegion(address), {node.minY, node.maxY}};
         const auto pageTableSlot = static_cast<uint32_t>(draw.pageTableSlot);
         if (_vtRenderer->pageTable().update(pageTableSlot, renderable.material, *_vtRenderer)) {
             changedMappings.push_back(pageTableSlot);
         }
         if (!draw.model) {
-            if (_pool.empty()) {
-                draw.model = createModel();
-            } else {
-                draw.model = std::move(_pool.back());
-                _pool.pop_back();
-            }
+            draw.model = acquireModel();
         }
-        const auto gridParams = resolveGridParams(node, pageTableSlot, renderable.edgeMask);
+        const auto gridParams = resolveGridParams(address, bounds.region, pageTableSlot, renderable.edgeMask);
         draw.params = gridParams;
         if (draw.model) {
-            updateModel(draw.model, node, gridParams);
+            updateModel(draw.model, bounds, gridParams);
         }
-        const auto region = _data.nodeRegion(node.address());
-        _decals->updateNode({key, region, node.minY, node.maxY, gridParams});
+        return DecalRenderer::TerrainNode{address.key(), bounds, gridParams};
     };
     for (const auto key : changes.added) {
         const auto &renderable = *tree.findRenderable(NodeAddress::fromKey(key));
         auto &draw = _draws[key];
         draw.pageTableSlot = static_cast<int>(_vtRenderer->pageTable().allocate());
-        updateDraw(renderable, draw);
+        _decals->addNode(updateDraw(renderable, draw));
     }
     for (const auto key : changes.updated) {
         const auto &renderable = *tree.findRenderable(NodeAddress::fromKey(key));
         auto &draw = _draws.at(key);
-        updateDraw(renderable, draw);
+        _decals->updateNode(updateDraw(renderable, draw));
     }
-    _vtRenderer->pageTable().upload(std::move(changedMappings));
+    _vtRenderer->pageTable().upload(changedMappings);
 }
 
-LandscapeGridParams LandscapeRenderer::resolveGridParams(const QuadNode &node, uint32_t pageTableSlot, uint8_t edgeMask) {
+LandscapeGridParams LandscapeRenderer::resolveGridParams(NodeAddress address, const LandscapeRegion &region, uint32_t pageTableSlot, uint8_t edgeMask) {
     LandscapeGridParams gridParams;
 
-    const auto region = _data.nodeRegion(node.address());
-    gridParams.grid = Vec4{region.x, region.z, region.size, static_cast<float>(node.level)};
+    gridParams.grid = Vec4{region.x, region.z, region.size, static_cast<float>(address.level)};
     gridParams.mapping = Vec4{static_cast<float>(pageTableSlot), static_cast<float>(edgeMask), 0, 0};
 
-    const auto tile = _residency->resolve(node.address());
+    const auto tile = _residency->resolve(address);
     CC_ASSERTF(tile.layer >= 0,
                "[Landscape] unprepared exact height source: node L%u (%u,%u), source L%u (%u,%u), layer=%d",
-               node.level, node.ix, node.iz, tile.address.level, tile.address.x, tile.address.z, tile.layer);
+               address.level, address.x, address.z, tile.address.level, tile.address.x, tile.address.z, tile.layer);
     // Keep the full source-tile range; finer LODs select their subregion in the shader.
     gridParams.tile = _residency->shaderParams(tile);
     return gridParams;
 }
 
-void LandscapeRenderer::updateModel(scene::Model *model, const QuadNode &node, const LandscapeGridParams &gridParams) {
+void LandscapeRenderer::updateModel(scene::Model *model, const LandscapeBounds &bounds, const LandscapeGridParams &gridParams) {
     applyGridParams(model, _instanceAttributeScratch, gridParams);
     model->setEnabled(true);
-    updateModelBounds(model, node);
+    updateModelBounds(model, bounds);
 }
 
-void LandscapeRenderer::updateModelBounds(scene::Model *model, const QuadNode &node) {
-    const auto region = _data.nodeRegion(node.address());
-    model->createBoundingShape(Vec3{region.x, node.minY, region.z},
-                               Vec3{region.x + region.size, node.maxY, region.z + region.size});
+void LandscapeRenderer::updateModelBounds(scene::Model *model, const LandscapeBounds &bounds) {
+    const auto &[region, heightRange] = bounds;
+    model->createBoundingShape(Vec3{region.x, heightRange.minY, region.z},
+                               Vec3{region.x + region.size, heightRange.maxY, region.z + region.size});
     model->updateWorldBound();
 }
 
@@ -503,7 +497,16 @@ IntrusivePtr<scene::Model> LandscapeRenderer::createModel() {
     return model;
 }
 
-void LandscapeRenderer::recycleModel(GridDraw &draw) {
+IntrusivePtr<scene::Model> LandscapeRenderer::acquireModel() {
+    if (_pool.empty()) {
+        return createModel();
+    }
+    auto model = std::move(_pool.back());
+    _pool.pop_back();
+    return model;
+}
+
+void LandscapeRenderer::releaseModel(GridDraw &draw) {
     if (draw.model) {
         draw.model->setEnabled(false);
         _pool.push_back(std::move(draw.model));
@@ -542,14 +545,12 @@ void LandscapeRenderer::updateMaterialProperties() {
         _debugData.lodColor ? 1.0F : 0.0F,
         _debugData.showRanges ? 1.0F : 0.0F,
     };
-    const VTPageLayout layout(_data.sectorSize);
+    const uint32_t atlasSize = _vtRenderer->albedo()->getWidth();
+    const Vec4 sectorParams{_data.sectorSize, 1.0F / static_cast<float>(atlasSize),
+                            static_cast<float>(atlasSize / config::VT_PAGE_RES), _holeMode == 0U ? 0.0F : 1.0F};
     for (auto *material : surfaceMaterials()) {
-        material->setPropertyVec4("holeParams", Vec4{_holeMode == 0U ? 0.0F : 1.0F, 0, 0, 0});
         material->setPropertyVec4("terrainParams", terrainParams);
-        material->setPropertyVec4("sectorParams", Vec4{_data.sectorSize, layout.pageSize(0), 0, 0});
-        material->setPropertyVec4("vtLayout", Vec4{static_cast<float>(_vtRenderer->albedo()->getWidth()),
-                                                   static_cast<float>(config::VT_PAGE_RES), static_cast<float>(config::VT_PAGE_BORDER),
-                                                   static_cast<float>(config::VT_FILTER_MARGIN)});
+        material->setPropertyVec4("sectorParams", sectorParams);
     }
     for (auto *material : _decals->materials()) {
         material->setPropertyVec4("decalControl", Vec4{_debugData.decal3DEnabled ? 1.0F : 0.0F, 0, 0, 0});
@@ -562,7 +563,7 @@ void LandscapeRenderer::updateMorphCameraProperty() {
         _viewPosition.x,
         _viewPosition.y,
         _viewPosition.z,
-        0.0F,
+        _debugData.showCliff ? 1.0F : 0.0F,
     };
     for (auto *material : surfaceMaterials()) {
         material->setPropertyVec4("morphCameraPos", cameraPosition);

@@ -1,4 +1,11 @@
 // Copyright (c) 2024 Xiamen Yaji Software Co., Ltd.
+#define LANDSCAPE_CELLS_PER_NODE_SIDE 16
+// Two bits per edge in computeEdgeMask. The next bit marks a finer neighbor.
+#define LANDSCAPE_EDGE_LEFT   (1 << 0)
+#define LANDSCAPE_EDGE_RIGHT  (1 << 2)
+#define LANDSCAPE_EDGE_BOTTOM (1 << 4)
+#define LANDSCAPE_EDGE_TOP    (1 << 6)
+
 #if __VERSION__ >= 300 && USE_INSTANCING && !LANDSCAPE_HEIGHT_UNORM
 highp float fetchHeightSample(ivec2 texel, int layer) {
   highp vec2 bytes = floor(texelFetch(heightmap, ivec3(texel, layer), 0).rg * 255.0 + 0.5);
@@ -8,19 +15,17 @@ highp float fetchHeightSample(ivec2 texel, int layer) {
 
 highp float sampleHeightRegion(highp vec2 localXZ, highp vec4 region) {
 #if __VERSION__ >= 300 && USE_INSTANCING
-  #if LANDSCAPE_HEIGHT_UNORM
+  const int lastTexel = LANDSCAPE_TILE_RESOLUTION - 1;
   highp vec2 tileUv = clamp((localXZ - region.xy) / max(region.z, 1e-6), vec2(0.0), vec2(1.0));
-  highp float resolution = float(LANDSCAPE_TILE_RESOLUTION);
-  tileUv = (tileUv * (resolution - 1.0) + float(LANDSCAPE_HEIGHT_BORDER) + 0.5) / float(LANDSCAPE_HEIGHT_RESOLUTION);
+  highp vec2 grid = tileUv * float(lastTexel);
+  #if LANDSCAPE_HEIGHT_UNORM
+  tileUv = (grid + float(LANDSCAPE_HEIGHT_BORDER) + 0.5) / float(LANDSCAPE_HEIGHT_RESOLUTION);
   return textureLod(heightmap, vec3(tileUv, region.w), 0.0).r * terrainParams.x + terrainParams.y;
   #else
   // RG stores the high/low bytes of one uint16 height, not two colors.
   // Decode before filtering: limited-precision UNORM filtering can amplify
   // rounding across a byte carry (e.g. 0x7fff -> 0x8000) into height spikes
   // when decal vertices lie between height samples on mobile GPUs.
-  highp vec2 tileUv = clamp((localXZ - region.xy) / max(region.z, 1e-6), vec2(0.0), vec2(1.0));
-  int lastTexel = LANDSCAPE_TILE_RESOLUTION - 1;
-  highp vec2 grid = tileUv * float(lastTexel);
   ivec2 p0 = ivec2(floor(grid));
   ivec2 p1 = min(p0 + ivec2(1), ivec2(lastTexel));
   highp vec2 weight = fract(grid);
@@ -51,7 +56,7 @@ float sampleHeight(vec2 localXZ) {
 // Geometry and decals share this exact morph, including committed edge constraints.
 // Heights are supplied separately so a decal block can reuse its corner samples.
 vec4 morphTerrainVertex(vec2 grid, float height, float targetHeight) {
-  float step = a_gridInst.z / 16.0;
+  float step = a_gridInst.z / float(LANDSCAPE_CELLS_PER_NODE_SIDE);
   vec2 xz = a_gridInst.xy + grid * step;
   mat4 world;
   CCGetWorldMatrix(world);
@@ -65,8 +70,9 @@ vec4 morphTerrainVertex(vec2 grid, float height, float targetHeight) {
   // Conversely, keep that coarse edge fixed while it has finer neighbors.
   // Two bits per edge (left, right, bottom, top): 00 same/boundary, 01 coarser, 10 finer.
   int edges = int(a_mappingInst.y + 0.5);
-  int edgeX = grid.x < 0.5 ? 1 : (grid.x > 15.5 ? 4 : 0);
-  int edgeZ = grid.y < 0.5 ? 16 : (grid.y > 15.5 ? 64 : 0);
+  const float farEdge = float(LANDSCAPE_CELLS_PER_NODE_SIDE) - 0.5;
+  int edgeX = grid.x < 0.5 ? LANDSCAPE_EDGE_LEFT : (grid.x > farEdge ? LANDSCAPE_EDGE_RIGHT : 0);
+  int edgeZ = grid.y < 0.5 ? LANDSCAPE_EDGE_BOTTOM : (grid.y > farEdge ? LANDSCAPE_EDGE_TOP : 0);
   if ((edges & edgeX) != 0) {
     collapse.y = 1.0;
   } else if ((edges & (edgeX << 1)) != 0) {
@@ -88,8 +94,8 @@ vec4 morphTerrainVertex(vec2 grid, float height, float targetHeight) {
 }
 
 vec4 terrainVertex(vec2 parentUV) {
-  vec2 grid = floor(parentUV * 16.0 + 0.5);
-  float step = a_gridInst.z / 16.0;
+  vec2 grid = floor(parentUV * float(LANDSCAPE_CELLS_PER_NODE_SIDE) + 0.5);
+  float step = a_gridInst.z / float(LANDSCAPE_CELLS_PER_NODE_SIDE);
   vec2 xz = a_gridInst.xy + grid * step;
   vec2 targetXZ = xz - mod(grid, 2.0) * step;
   return morphTerrainVertex(grid, sampleHeight(xz), sampleHeight(targetXZ));

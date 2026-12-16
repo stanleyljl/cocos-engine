@@ -7,7 +7,7 @@ function manifest () {
         sectorCount: [1, 1],
         maxTileLevel: 0,
         minTileLevel: 0,
-        sectorSize: 4,
+        sectorSize: 16,
         heightScale: 20,
         heightBias: -5,
         levels: [{ heightRange: [[0, 65535]] }],
@@ -28,6 +28,17 @@ function manifest () {
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+test.each([8, 32])('rejects a %i m L0 node before publishing the landscape', async (sectorSize) => {
+    const document = { ...manifest(), sectorSize };
+    jest.spyOn(downloader, '_downloadJson').mockImplementation((_url, _options, complete) => complete(null, document));
+    const errors = captureErrors();
+    const asset = new LandscapeAsset();
+    expect(await asset.load('https://example.test/data/terrain.lsmanifest')).toBe(false);
+    expect(asset.data().valid()).toBe(false);
+    errors.stop();
+    asset.destroy();
+});
 
 test('maximum decal height follows successful loads and survives rejected replacements', async () => {
     const populated = manifest();
@@ -80,7 +91,7 @@ test('all manifest sections commit together with imported paths, query suffixes 
     jest.spyOn(downloader, '_downloadJson').mockImplementation((_url, _options, complete) => complete(null, manifest()));
     const asset = new LandscapeAsset();
     expect(await asset.load('https://example.test/data/terrain.lsmanifest?v=3')).toBe(true);
-    expect(asset.data().width()).toBe(4);
+    expect(asset.data().width()).toBe(16);
     expect(asset.heightRanges()).toEqual([[{ minY: -5, maxY: 15 }]]);
     expect(asset.materialResolution()).toBe(4);
     expect(asset.materialLayers()[0]).toMatchObject({ id: 0, tileSize: 0.25, globalColorInfluence: 0.5, albedoHeight: 'https://example.test/data/terrain.lsraw0?v=3' });
@@ -94,6 +105,7 @@ test('height ranges use global row order within each level across non-square sec
     const document = manifest();
     document.sectorCount = [2, 3];
     document.maxTileLevel = 1;
+    document.sectorSize = 32;
     document.heightScale = 65535;
     document.heightBias = -5;
     document.levels = [

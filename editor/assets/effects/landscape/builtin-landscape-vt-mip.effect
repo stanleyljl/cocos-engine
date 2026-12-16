@@ -16,14 +16,15 @@ CCEffect %{
         - blend: false
         - blend: false
       properties:
-        mipLayout: { value: [4352, 272, 0, 1] }
+        # Minimal 2x2 source until VTPageMipGenerator supplies the current mip layout.
+        mipLayout: { value: [1, 2, 0, 1] }
         sourceAlbedo: { value: white, sampler: { minFilter: point, magFilter: point, mipFilter: none, addressU: clamp, addressV: clamp, addressW: clamp } }
         sourceNormal: { value: normal, sampler: { minFilter: point, magFilter: point, mipFilter: none, addressU: clamp, addressV: clamp, addressW: clamp } }
 }%
 
 CCProgram vt-mip-uniforms %{
   uniform MipConstants {
-    vec4 mipLayout; // source atlas size, source slot size, source LOD, clip Y sign
+    vec4 mipLayout; // target slots per side, source slot size, source LOD, clip Y sign
   };
 }%
 
@@ -39,7 +40,7 @@ CCProgram vt-mip-vs %{
     out vec2 v_slot;
   #endif
   vec4 vert() {
-    float count = mipLayout.x / mipLayout.y;
+    float count = mipLayout.x;
     #if LANDSCAPE_VT_COMPACT
       v_slot = vec2(0.0);
     #else
@@ -68,7 +69,7 @@ CCProgram vt-mip-fs %{
       return normalize(normalRoughness.rgb * 2.0 - 1.0);
     }
     void main() {
-      // Halve the complete slot: 256+8+8 -> 128+4+4 -> 64+2+2. Integer fetches
+      // Halve the complete slot including both gutters. Integer fetches
       // cannot cross into an unrelated physical slot, even at its outer edge.
       int size = int(mipLayout.y);
       int sourceLod = int(mipLayout.z);

@@ -15,6 +15,7 @@ describe('Landscape debug data', () => {
                 expect(config.LANDSCAPE_DEBUG).toBe(enabled ?? true);
             });
             expect(new LandscapeDebugData().triplanarEnabled).toBe(true);
+            expect(new LandscapeDebugData().showCliff).toBe(false);
             expect(new LandscapeDebugData().heightBlendEnabled).toBe(true);
         } finally {
             globalThis.CC_LANDSCAPE_DEBUG = previous;
@@ -26,7 +27,7 @@ describe('Landscape debug data', () => {
         const inherited = new Set((Component as unknown as { __props__: string[] }).__props__);
         const groups = [
             { type: Landscape, name: 'Landscape', count: 9 },
-            { type: LandscapeDebugData, name: 'LandscapeDebugData', count: 8 },
+            { type: LandscapeDebugData, name: 'LandscapeDebugData', count: 9 },
         ];
         for (const { type, name, count } of groups) {
             const attributes = CCClass.Attr.getClassAttrs(type);

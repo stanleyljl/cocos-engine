@@ -36,7 +36,8 @@ test('RVT normal composition and three-mip filtering on WebGL2', {
         assert.equal(depth, 0);
         return source.slice(declaration, end);
     };
-    const shaderFunctions = [
+    const layout = source.match(/^#define LANDSCAPE_VT_.*$/gm).join('\n');
+    const shaderFunctions = layout + '\n' + [
         'virtualTextureCoordinates',
         'sampleVirtualTexture',
         'lodPalette',

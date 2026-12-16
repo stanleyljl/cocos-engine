@@ -4,7 +4,7 @@ import type { LandscapeAsset } from '../../cocos/landscape/Asset';
 import { HeightRange, LandscapeData, NodeAddress, VTGridMapping, VTPageAddress, VTPageLayout, VTPageSources } from '../../cocos/landscape/Data';
 import { LandscapeResidency } from '../../cocos/landscape/Residency';
 import { TargetTree, RenderTree, RenderTreeNode } from '../../cocos/landscape/Quadtree';
-import { PageState, VTPage, VTCapacityQuery, VTRenderer } from '../../cocos/landscape/VTRenderer';
+import { PageState, VTPage, VTCapacityQuery, VTPageTable, VTRenderer } from '../../cocos/landscape/VTRenderer';
 
 function requireCondition (condition: boolean, message: string): void {
     if (!condition) {
@@ -32,7 +32,7 @@ function pageFixture (data: LandscapeData, capacity: number): { renderer: VTRend
         _layout: new VTPageLayout(data.sectorSize),
         _pages: Array.from({ length: capacity }, () => new VTPage()),
         _reservedSlots: [] as number[],
-        _lookup: new Map<string, number>(),
+        _pageToSlot: new Map<string, number>(),
         _reservation: 0,
         _requests: new Map(),
         _requestsDirty: false,
@@ -78,7 +78,7 @@ test('reused page sources still check capacity against the current retained set'
     // A retained source can also satisfy the page's composition demand.
     expect(capacity.canPrepare([page], [first, input])).toBe(true);
     expect(selectSources).toHaveBeenCalledTimes(1);
-    expect(selectSources).toHaveBeenCalledWith(page, true, true);
+    expect(selectSources).toHaveBeenCalledWith(page, true, false);
     expect(new VTCapacityQuery(pages, residency).canPrepare([page], [first])).toBe(true);
     expect(selectSources).toHaveBeenCalledTimes(2);
 });
@@ -107,6 +107,26 @@ test('VT admission checks per-page headroom without reserving resources', () => 
     expect(capacity.canPrepare([page], [new NodeAddress(4, 0, 0)])).toBe(false);
     expect(slots()).toHaveLength(0);
     expect(residency['_requests'].size).toBe(0);
+});
+
+test('VT admission and source requests skip cliff classification until composition', () => {
+    const data = Object.assign(cacheData(3, 1, 1), { sectorSize: 128 });
+    const { renderer } = pageFixture(data, 2);
+    const residency = new LandscapeResidency();
+    residency['_data'] = data;
+    residency['_capacity'] = 2;
+    renderer['_residency'] = residency;
+    renderer['_sourceRequests'] = [];
+    renderer['_triplanarEnabled'] = true;
+    const ranges = jest.spyOn(renderer['_asset'], 'heightRanges');
+    const page = new VTPageAddress(0, 0, 0);
+    expect(renderer.capacityQuery().canPrepare([page], [])).toBe(true);
+    renderer.request(page);
+    expect(renderer.update(0)).toBe(true);
+    expect(residency['_requests'].size).toBe(1);
+    expect(ranges).not.toHaveBeenCalled();
+    expect(renderer.selectSources(page, true, true).triplanar).toBe(true);
+    expect(ranges).toHaveBeenCalledTimes(1);
 });
 
 test('shared source demands retain uploaded data until the last release', () => {
@@ -207,7 +227,25 @@ test('triplanar height sources cover page interiors and gutters across sectors',
     }
 });
 
-test('CPU cliff estimates use height span and region size including gutters', () => {
+test('VT debug cliff flag preserves the slot and level in a mixed mapping', () => {
+    const { renderer, reserve, pages } = pageFixture(cacheData(3, 1, 1), 2);
+    const grid = new VTGridMapping();
+    grid.pages = [new VTPageAddress(1, 0, 0), new VTPageAddress(2, 1, 0)];
+    grid.cells[1] = 1;
+    expect(reserve(grid.pages)).toBe(true);
+    for (const page of pages()) {
+        page.state = PageState.READY;
+        page.cliff = page.address.level === 2;
+    }
+    const table = new VTPageTable();
+    table['_entries'] = new Uint8Array(VTGridMapping.CELL_COUNT * 2);
+    const slot = table.allocate();
+    expect(table.update(slot, grid, renderer)).toBe(true);
+    expect(Array.from(table['_entries'].slice(0, 4))).toEqual([0, 1, 1, 2 | config.VT_CLIFF_FLAG]);
+    expect(table.update(slot, grid, renderer)).toBe(false);
+});
+
+test('CPU cliff estimates use only the selected splat node and its size', () => {
     const data = Object.assign(cacheData(3, 2, 1), { sectorSize: 128 });
     const { renderer, ranges } = pageFixture(data, 256);
     for (const levelRanges of ranges) {
@@ -221,10 +259,14 @@ test('CPU cliff estimates use height span and region size including gutters', ()
     expect(renderer.selectSources(ordinary, true, true).triplanar).toBe(false);
     expect(renderer.selectSources(ordinary, true, true)).toEqual(renderer.selectSources(ordinary, true, false));
     expect(renderer.selectSources(new VTPageAddress(0, 128, 32), true, true).triplanar).toBe(true);
-    // Its gutter reaches a cliff across the sector boundary.
-    expect(renderer.selectSources(new VTPageAddress(4, 7, 2), true, true).triplanar).toBe(true);
+    // The neighboring sector stays on XZ even where its gutter touches the cliff.
+    expect(renderer.selectSources(new VTPageAddress(0, 127, 31), true, true).triplanar).toBe(false);
+    expect(renderer.selectSources(new VTPageAddress(4, 7, 2), true, true).triplanar).toBe(false);
+    expect(renderer.selectSources(new VTPageAddress(4, 8, 2), true, true).triplanar).toBe(true);
+    expect(renderer.selectSources(new VTPageAddress(4, 8, 2), true, false).triplanar).toBe(false);
     expect(renderer.selectSources(new VTPageAddress(7, 1, 0), true, true).triplanar).toBe(false);
-    expect(renderer.selectSources(new VTPageAddress(7, 1, 0), true, false).triplanar).toBe(false);
+    data.minTileLevel = 2;
+    expect(renderer.selectSources(new VTPageAddress(0, 128, 32), true, true).triplanar).toBe(false);
 });
 
 // Independent cell rasterization checks coverage and every neighboring LOD pair.

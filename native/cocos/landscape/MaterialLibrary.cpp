@@ -269,8 +269,8 @@ bool MaterialLibrary::initMaterialLayers(gfx::Device *device, const LandscapeAss
         }
         // Repeats per logical unit are independent of source and VT page resolution.
         const float uvScale = 1.0F / layer.tileSize;
-        uploadMipChain(device, _albedoHeight, resolution, layer.id, std::move(albedoHeightPixels), buildAlbedoHeightMip);
         _materialParams[layer.id] = Vec4{uvScale, layer.globalColorInfluence, 0.0F, 0.0F};
+        uploadMipChain(device, _albedoHeight, resolution, layer.id, std::move(albedoHeightPixels), buildAlbedoHeightMip);
         uploadMipChain(device, _normalRoughnessAO, resolution, layer.id, std::move(normalRoughnessAOPixels), buildNormalRoughnessAOMip);
     }
     return true;

@@ -14,8 +14,6 @@ import { GridMesh } from './GridMesh';
 import { LandscapeRegion, VTPageSources } from './Data';
 import * as config from './Config';
 
-const TRIPLANAR_BLEND_SHARPNESS = 4;
-
 export interface VTPageInstance {
     pageInfo: Vec4;
     region: Vec4; // XY: page minimum XZ in landscape-local coordinates; Z: side length; W: unused.
@@ -107,7 +105,7 @@ export class VTPageComposer {
         if (this._material.passes.length !== 2) {
             throw new Error(`Landscape VT compose material requires two passes; got ${this._material.passes.length}`);
         }
-        const requiredProperties = ['vtLayout', 'splatmap', 'albedoHeightMap', 'normalRoughnessAOMap', 'materialParams', 'globalColorMap', 'globalColorParams', 'heightBlendParams', 'terrainNormalMap', 'sourceMap', 'terrainHeightMap', 'terrainHeightParams', 'triplanarParams'];
+        const requiredProperties = ['vtLayout', 'splatmap', 'albedoHeightMap', 'normalRoughnessAOMap', 'materialParams', 'globalColorMap', 'globalColorParams', 'heightBlendParams', 'terrainNormalMap', 'sourceMap', 'terrainHeightMap'];
         for (const name of requiredProperties) {
             if (!this._material.passes[0].getHandle(name)) {
                 throw new Error(`Landscape VT effect is missing ${name}; rebuild project effects`);
@@ -124,13 +122,12 @@ export class VTPageComposer {
         this._inverseDepth = 1 / data.depth();
         this.applyGlobalColorMap();
         this._material.setProperty('materialParams', [...materials.materialParams()]);
-        this._material.setProperty('terrainHeightParams', new Vec4(data.heightScale, data.heightBias, 0, 0));
-        this._material.setProperty('triplanarParams', new Vec4(config.TRIPLANAR_START_NORMAL_Y, config.TRIPLANAR_FULL_NORMAL_Y, 0, TRIPLANAR_BLEND_SHARPNESS));
-        this._material.setProperty('vtLayout', new Vec4(this._size, config.VT_PAGE_RES, config.VT_PAGE_BORDER, device.capabilities.screenSpaceSignY * device.capabilities.clipSpaceSignY));
+        const slotsPerSide = this._size / config.VT_PAGE_RES;
+        this._material.setProperty('vtLayout', new Vec4(slotsPerSide, data.heightScale, data.heightBias, device.capabilities.screenSpaceSignY * device.capabilities.clipSpaceSignY));
         if (!decals.bindComposeMaterial(this._material, materials)) {
             throw new Error('Landscape VT compose material is missing decal texture bindings');
         }
-        const count = (this._size / config.VT_PAGE_RES) ** 2;
+        const count = slotsPerSide ** 2;
         this._sourceTable = device.createTexture(new TextureInfo(TextureType.TEX2D, TextureUsageBit.SAMPLED | TextureUsageBit.TRANSFER_DST, Format.RGBA32F, config.VT_NORMAL_SOURCE_COUNT, count));
         this._sourceRows = new Float32Array(count * config.VT_NORMAL_SOURCE_COUNT * 4);
         this.bindTexture('sourceMap', this._sourceTable, residency.splatSampler());
@@ -314,6 +311,7 @@ export class VTPageMipGenerator {
         const device = director.root!.device;
         let sourceAlbedo = composer.albedo();
         let sourceNormal = composer.normal();
+        const slotsPerSide = composer.size() / config.VT_PAGE_RES;
         for (let level = 1; level < config.VT_MIP_LEVELS; ++level) {
             const size = composer.size() / 2 ** level;
             const info = new TextureInfo(TextureType.TEX2D, TextureUsageBit.COLOR_ATTACHMENT | TextureUsageBit.SAMPLED | TextureUsageBit.TRANSFER_SRC, Format.RGBA8, size, size);
@@ -329,7 +327,7 @@ export class VTPageMipGenerator {
                 material.setProperty('sourceAlbedo', sourceAlbedo);
                 material.setProperty('sourceNormal', sourceNormal);
                 // Each source is a separate texture with its data at mip zero.
-                material.setProperty('mipLayout', new Vec4(size * 2, config.VT_PAGE_RES / 2 ** (level - 1), 0, device.capabilities.screenSpaceSignY * device.capabilities.clipSpaceSignY));
+                material.setProperty('mipLayout', new Vec4(slotsPerSide, config.VT_PAGE_RES / 2 ** (level - 1), 0, device.capabilities.screenSpaceSignY * device.capabilities.clipSpaceSignY));
                 const pass = material.passes[0];
                 pass.update();
                 const pipeline = createPipeline(device, pass, composer.renderPass(), composer.inputAssembler());

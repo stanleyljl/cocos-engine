@@ -17,16 +17,12 @@ CCEffect %{
         - blend: false
         - blend: false
       properties:
-        vtLayout: { value: [4352, 272, 8, 1] }
+        vtLayout: { value: [1, 0, 0, 1] }
         materialParams: { value: [0.1, 1, 0, 0] }
         globalColorParams: { value: [1, 1, 0, 0] }
         heightBlendParams: { value: [1, 3, 2, 0] }
-        # Initialized from the asset and VT composition policy before drawing.
-        terrainHeightParams: { value: [0, 0, 0, 0] }
-        triplanarParams: { value: [0, 0, 0, 0] }
         terrainHeightMap: { sampler: { minFilter: linear, magFilter: linear, mipFilter: none, addressU: clamp, addressV: clamp, addressW: clamp } }
         decalRegions: { value: [0, 0, 1, 0] }
-        decalParams: { value: [0, 0, 0, 0] }
         decalLayerParams: { value: [0, 0, 0, 0] }
         decalIndexMap: { sampler: { minFilter: point, magFilter: point, mipFilter: none } }
         decalAlbedoMap: { sampler: { minFilter: linear, magFilter: linear, mipFilter: linear, addressU: clamp, addressV: clamp, addressW: clamp } }
@@ -53,22 +49,25 @@ CCEffect %{
 }%
 
 CCProgram vt-compose-uniforms %{
-  // Must match config::SOURCE_TILE_RESOLUTION.
+  // Fixed source layout checked against Config.h and Config.ts.
   #define LANDSCAPE_TILE_RESOLUTION 129
-  // Must match config::SOURCE_HEIGHT_BORDER; height interiors keep the same grid.
   #define LANDSCAPE_HEIGHT_BORDER 4
   #define LANDSCAPE_HEIGHT_RESOLUTION (LANDSCAPE_TILE_RESOLUTION + 2 * LANDSCAPE_HEIGHT_BORDER)
-  // Must match config::SOURCE_NORMAL_BORDER; the interior keeps the height grid.
   #define LANDSCAPE_NORMAL_BORDER 8
+  #define LANDSCAPE_NORMAL_RESOLUTION (LANDSCAPE_TILE_RESOLUTION + 2 * LANDSCAPE_NORMAL_BORDER)
+  #define LANDSCAPE_VT_PAGE_INTERIOR 256
+  #define LANDSCAPE_VT_PAGE_BORDER 8
+  #define LANDSCAPE_VT_PAGE_RES (LANDSCAPE_VT_PAGE_INTERIOR + 2 * LANDSCAPE_VT_PAGE_BORDER)
+  #define LANDSCAPE_NORMAL_SOURCE_SIDE 2
+  // cos(55 degrees) and cos(60 degrees), shared with CPU cliff classification.
+  #define LANDSCAPE_TRIPLANAR_START_NORMAL_Y 0.573576436351046
+  #define LANDSCAPE_TRIPLANAR_FULL_NORMAL_Y 0.5
   uniform Constants {
-    vec4 vtLayout; // atlas size, slot size, border, texture-to-clip Y sign
+    vec4 vtLayout; // target slots per side, terrain height scale/bias, texture-to-clip Y sign
     vec4 materialParams[32]; // repeats/m, biome influence, unused, unused
     vec4 globalColorParams; // inverse landscape width/depth, blend strength, unused
     vec4 heightBlendParams; // strength (0 = linear), weight scale, sharpness, unused
-    vec4 terrainHeightParams; // height scale/bias, unused ZW
-    vec4 triplanarParams; // start/full cliff normal Y, unused, blend sharpness
     vec4 decalRegions[512]; // config::DECAL_INSTANCE_MAX
-    vec4 decalParams; // placed decal count
     vec4 decalLayerParams[32]; // config::DECAL_LIBRARY_MAX; X: modulate terrain color
   };
 }%
@@ -93,16 +92,16 @@ CCProgram vt-compose-vs %{
   #endif
 
   vec4 vert() {
-    float count = vtLayout.x / vtLayout.y;
+    float count = vtLayout.x;
     #if LANDSCAPE_VT_COMPACT
       vec2 slot = vec2(0.0);
     #else
       vec2 slot = vec2(mod(a_vtPage.x, count), floor(a_vtPage.x / count));
     #endif
-    vec2 atlasUv = (slot * vtLayout.y + a_position * vtLayout.y) / vtLayout.x;
+    vec2 atlasUv = (slot + a_position) / count;
     // The border evaluates real neighboring coordinates rather than duplicating
     // edge pixels. Interior uv=0/1 lies on the corresponding node boundary.
-    vec2 local = (a_position * vtLayout.y - vtLayout.z) / (vtLayout.y - 2.0 * vtLayout.z);
+    vec2 local = (a_position * float(LANDSCAPE_VT_PAGE_RES) - float(LANDSCAPE_VT_PAGE_BORDER)) / float(LANDSCAPE_VT_PAGE_INTERIOR);
     v_localXZ = a_vtRegion.xy + local * a_vtRegion.z;
     v_source = a_vtSource;
     v_decalPage = a_vtPage.xy;
@@ -147,25 +146,10 @@ CCProgram vt-compose-fs %{
     return clamp(albedo * (vec3(1.0) + modulation * influence), 0.0, 1.0);
   }
 
-  float heightBlend(float weight, float height0, float height1) {
-    // Delta Force (GDC 2025, slide 66). Use the same height blending at
-    // every page resolution; only the height-blending setting selects linear blending.
-    float amount = clamp(heightBlendParams.x, 0.0, 1.0);
-    if (amount <= 0.0 || weight <= 0.0 || weight >= 1.0) {
-      return weight;
-    }
-    float sharpness = mix(1.0, max(heightBlendParams.z, 1.0), amount);
-    // Heights are in [0,1]. This bound preserves both pure-layer endpoints
-    // continuously, even when artists reduce the weight scale.
-    float scale = max(mix(1.0, heightBlendParams.y, amount), 2.0 * amount + 1.0 / sharpness);
-    return clamp((amount * (height1 - height0) + (weight - 0.5) * scale)
-      * sharpness + 0.5, 0.0, 1.0);
-  }
-
   vec2 normalSourceUV(vec2 xz, vec4 source) {
     // Do not clamp to the interior: VT gutters read the source's real-neighbor padding.
     vec2 pixel = (xz - source.xy) / source.z * float(LANDSCAPE_TILE_RESOLUTION - 1);
-    return (pixel + float(LANDSCAPE_NORMAL_BORDER) + 0.5) / float(LANDSCAPE_TILE_RESOLUTION + 2 * LANDSCAPE_NORMAL_BORDER);
+    return (pixel + float(LANDSCAPE_NORMAL_BORDER) + 0.5) / float(LANDSCAPE_NORMAL_RESOLUTION);
   }
 
   vec3 sourceNormal(vec2 xz, vec4 source) {
@@ -235,12 +219,9 @@ CCProgram vt-compose-fs %{
     surface.ao = mix(surface.ao, nra.a, color.a);
   }
 
-  void applyDecals(inout ComposedSurface surface) {
-    // Evaluate gradients before per-decal coverage branches.
-    vec2 decalDx = dFdx(v_localXZ);
-    vec2 decalDy = dFdy(v_localXZ);
+  void applyDecals(inout ComposedSurface surface, vec2 decalDx, vec2 decalDy) {
     vec4 indices = vec4(0.0);
-    for (int entry = 0; entry < 512; ++entry) {
+    for (int entry = 0; entry < decalRegions.length(); ++entry) {
       if (entry >= int(v_decalPage.y)) {
         break;
       }
@@ -257,8 +238,9 @@ CCProgram vt-compose-fs %{
 
   vec3 sampleTerrainNormal() {
     // Gutters retain the nearest interior quadrant and read its padded normal tile.
-    ivec2 cell = clamp(ivec2(floor((v_localXZ - v_region.xy) / v_region.z * 2.0)), ivec2(0), ivec2(1));
-    vec4 source = texelFetch(sourceMap, ivec2(cell.y * 2 + cell.x, int(v_decalPage.x)), 0);
+    const int side = LANDSCAPE_NORMAL_SOURCE_SIDE;
+    ivec2 cell = clamp(ivec2(floor((v_localXZ - v_region.xy) / v_region.z * float(side))), ivec2(0), ivec2(side - 1));
+    vec4 source = texelFetch(sourceMap, ivec2(cell.y * side + cell.x, int(v_decalPage.x)), 0);
     return sourceNormal(v_localXZ, source);
   }
 
@@ -274,7 +256,7 @@ CCProgram vt-compose-fs %{
 
   MaterialBlend sampleMaterialBlend() {
     MaterialBlend blend;
-    float edge = float(LANDSCAPE_TILE_RESOLUTION) - 1.0;
+    const float edge = float(LANDSCAPE_TILE_RESOLUTION - 1);
     vec2 pixel = clamp((v_localXZ - v_source.xy) / v_source.z * edge, vec2(0.0), vec2(edge));
     ivec2 origin = ivec2(min(floor(pixel), vec2(edge - 1.0)));
     vec2 f = pixel - vec2(origin);
@@ -343,17 +325,18 @@ CCProgram vt-compose-fs %{
       vec2 f = fract(pixel);
       float height = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
     #endif
-    return height * terrainHeightParams.x + terrainHeightParams.y;
+    return height * vtLayout.y + vtLayout.z;
   }
 
   vec3 projectionWeights(vec3 normal) {
-    // Unity Shader Graph Triplanar: normalized powers of the base surface normal.
-    vec3 weights = pow(abs(normal), vec3(triplanarParams.w));
+    // Normalized fourth powers of the base surface normal.
+    vec3 weights = normal * normal;
+    weights *= weights;
     weights /= dot(weights, vec3(1.0));
     // Use the CPU classification threshold: gentle samples stay exactly XZ,
     // even when the page's estimated slope selects triplanar composition.
     // This also makes ordinary/cliff page boundaries agree through their gutters.
-    float cliff = 1.0 - smoothstep(triplanarParams.y, triplanarParams.x, abs(normal.y));
+    float cliff = 1.0 - smoothstep(LANDSCAPE_TRIPLANAR_FULL_NORMAL_Y, LANDSCAPE_TRIPLANAR_START_NORMAL_Y, abs(normal.y));
     return mix(vec3(0.0, 1.0, 0.0), weights, cliff);
   }
 
@@ -444,6 +427,31 @@ CCProgram vt-compose-fs %{
     #endif
   }
 
+  // Delta Force (GDC 2025, slide 66). Blend each original pair before spatial
+  // interpolation, sharing the same coefficients across all three corners.
+  vec3 heightBlendWeights(MaterialBlend blend, vec4 albedoHeights[3]) {
+    float amount = clamp(heightBlendParams.x, 0.0, 1.0);
+    if (amount <= 0.0 || blend.layers[0] == blend.layers[2]) {
+      return blend.weights;
+    }
+    float sharpness = mix(1.0, max(heightBlendParams.z, 1.0), amount);
+    // Preserve pure-layer endpoints even when artists reduce the weight scale.
+    float scale = max(mix(1.0, heightBlendParams.y, amount), 2.0 * amount + 1.0 / sharpness);
+    vec3 weights = vec3(0.0);
+    for (int i = 0; i < 3; ++i) {
+      int bottom = blend.sampleIndices[i*2];
+      int top = blend.sampleIndices[i*2+1];
+      float weight = blend.pairWeights[i];
+      if (bottom != top && blend.spatialWeights[i] > 0.0 && weight > 0.0 && weight < 1.0) {
+        float delta = albedoHeights[top].a - albedoHeights[bottom].a;
+        weight = clamp((amount * delta + (weight - 0.5) * scale) * sharpness + 0.5, 0.0, 1.0);
+      }
+      weights[bottom] += blend.spatialWeights[i] * (1.0-weight);
+      weights[top] += blend.spatialWeights[i] * weight;
+    }
+    return weights;
+  }
+
   void composeMaterial(MaterialBlend blend, vec3 shadingNormal, vec3 tangent, vec3 bitangent, vec3 modulation, inout ComposedSurface surface) {
     vec3 position = vec3(v_localXZ.x, 0.0, -v_localXZ.y);
     #if LANDSCAPE_TRIPLANAR
@@ -459,7 +467,6 @@ CCProgram vt-compose-fs %{
     #else
       vec3 projections = vec3(0.0, 1.0, 0.0);
     #endif
-    vec3 weights = vec3(0.0);
     vec4 albedoHeights[3];
     // Blend projections before material height blending. Pure endpoints
     // cannot acquire a previously absent layer during height blending.
@@ -469,18 +476,7 @@ CCProgram vt-compose-fs %{
         albedoHeights[i] = projectedAlbedo(blend.layers[i], position, dx, dy, projections);
       }
     }
-    // Apply height blending to each original pair BEFORE spatial interpolation.
-    // Shared vertex pairs agree across triangle edges and imported tile borders.
-    for (int i = 0; i < 3; ++i) {
-      int bottom = blend.sampleIndices[i*2];
-      int top = blend.sampleIndices[i*2+1];
-      float weight = blend.pairWeights[i];
-      if (bottom != top && blend.spatialWeights[i] > 0.0) {
-        weight = heightBlend(weight, albedoHeights[bottom].a, albedoHeights[top].a);
-      }
-      weights[bottom] += blend.spatialWeights[i] * (1.0-weight);
-      weights[top] += blend.spatialWeights[i] * weight;
-    }
+    vec3 weights = heightBlendWeights(blend, albedoHeights);
     for (int i = 0; i < 3; ++i) {
       if (weights[i] > 0.0) {
         vec4 ah = albedoHeights[i];
@@ -494,6 +490,14 @@ CCProgram vt-compose-fs %{
         surface.ao += roughnessAO.y * weights[i];
       }
     }
+    // Only decal pages need a round trip through the terrain tangent frame.
+    if (v_decalPage.y > 0.0) {
+      surface.normal = normalize(vec3(dot(surface.normal, tangent), dot(surface.normal, bitangent),
+                                      dot(surface.normal, shadingNormal)));
+      applyDecals(surface, vec2(dx.x, -dx.z), vec2(dy.x, -dy.z));
+      surface.normal = tangent * surface.normal.x + bitangent * surface.normal.y + shadingNormal * surface.normal.z;
+    }
+    surface.normal = normalize(surface.normal);
   }
 
   void main() {
@@ -516,12 +520,6 @@ CCProgram vt-compose-fs %{
       modulation = (biome.rgb * (255.0 / 128.0) - vec3(1.0)) * (biome.a * biomeStrength);
     }
     composeMaterial(blend, shadingNormal, frameTangent, frameBitangent, modulation, surface);
-    // Blend decal normals in the terrain tangent frame, then store terrain-local normals.
-    surface.normal = normalize(vec3(dot(surface.normal, frameTangent), dot(surface.normal, frameBitangent),
-                                    dot(surface.normal, shadingNormal)));
-    applyDecals(surface);
-    surface.normal = normalize(frameTangent * surface.normal.x + frameBitangent * surface.normal.y +
-                               shadingNormal * surface.normal.z);
     // Three signed components filter continuously, even when the composed
     // normal points below the horizon. Store XYZ together with roughness.
     // Every page uses terrain-local space, independent of its source precision.

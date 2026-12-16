@@ -23,7 +23,8 @@ test('RVT decal material and conforming near mesh on WebGL2', {
     const decalEffect = JSON.parse(fs.readFileSync(process.env.LANDSCAPE_DECAL_EFFECT_JSON, 'utf8'));
     const vertexChunks = ['builtin-landscape', 'builtin-landscape-decal'].map(name => {
         const source = fs.readFileSync(path.join(__dirname, '../../editor/assets/effects/landscape', `${name}.effect`), 'utf8');
-        return source.split('CCProgram landscape-vertex %{')[1].split('}%')[0]
+        const layout = source.split('CCProgram landscape-uniforms %{')[1].split('uniform Constants')[0];
+        return layout + '\n' + source.split('CCProgram landscape-vertex %{')[1].split('}%')[0]
             .replace('#include <landscape-hole-sampling>', source.split('CCProgram landscape-hole-sampling %{')[1].split('}%')[0])
             .replace('#include <landscape/terrain-height>', fs.readFileSync(path.join(__dirname,
                 '../../editor/assets/chunks/landscape/terrain-height.chunk'), 'utf8'));

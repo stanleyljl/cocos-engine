@@ -61,6 +61,9 @@ module.exports = {
                     triplanarEnabled: {
                         tooltip: '根据预计算坡度筛选悬崖 VT 页面，缓坡使用 XZ 投影，侧面投影在 55° 至 60° 间渐入。页面边框采样相邻高度图。关闭后使用 XZ 投影，切换后重新生成 VT。',
                     },
+                    showCliff: {
+                        tooltip: '用半透明洋红色标出判定为陡坡的 VT 页面，可叠加在地形材质或 LOD 着色上。此开关不改变三平面采样。',
+                    },
                     physicsWireframe: {
                         tooltip: '显示已加载的地形碰撞网格，由项目物理调试视图读取此开关并绘制线框。',
                     },

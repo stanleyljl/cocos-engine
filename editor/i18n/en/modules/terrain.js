@@ -61,6 +61,9 @@ module.exports = {
                     triplanarEnabled: {
                         tooltip: 'Use three projections only for cliff VT pages selected from precomputed slope bounds. Gentle slopes use XZ; side projections fade in from 55 to 60 degrees. Gutters sample neighboring height tiles. Disabling uses XZ projection. Changing this setting regenerates VT pages.',
                     },
+                    showCliff: {
+                        tooltip: 'Tint VT pages classified as cliffs with a translucent magenta overlay. Works with terrain materials and LOD colors without changing triplanar sampling.',
+                    },
                     physicsWireframe: {
                         tooltip: 'Show loaded terrain collision meshes. The project physics debug view reads this switch and draws the wireframe.',
                     },

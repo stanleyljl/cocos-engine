@@ -79,14 +79,13 @@ public:
     void release(uint32_t slot);
     // Returns whether the CPU mapping changed and needs uploading.
     bool update(uint32_t slot, const VTGridMapping &mapping, const VTRenderer &renderer);
-    // Uploads unique slots; accepts a moved batch to sort without copying it.
-    void upload(ccstd::vector<uint32_t> slots);
+    void upload(const ccstd::vector<uint32_t> &slots);
     gfx::Texture *texture() const { return _texture.get(); }
 
 private:
     struct Entry {
         uint8_t physicalSlot{0};
-        uint8_t level{0};
+        uint8_t levelAndFlags{0};
     };
     static_assert(sizeof(Entry) == 2, "VT page table entries must match RG8 texels");
 
@@ -110,6 +109,7 @@ public:
     struct Page {
         VTPageAddress address;
         PageState state{PageState::EMPTY};
+        bool cliff{false}; // Splat node classification, independent of the projection toggle.
         uint64_t lastReserved{0};
         bool needsComposition() const { return state == PageState::UNCOMPOSED || state == PageState::OUTDATED; }
         bool drawable() const { return state == PageState::READY || state == PageState::OUTDATED; }
@@ -173,7 +173,7 @@ private:
     bool validateRootCapacity() const;
     int allocate(VTPageAddress address);
     uint32_t sourceLevel(float size) const;
-    bool hasCliff(LandscapeRegion region) const;
+    bool hasCliff(NodeAddress node) const;
 
     LandscapeData _data;
     VTPageLayout _layout;
@@ -187,7 +187,7 @@ private:
     uint64_t _reservation{0}; // Advances per successful reservation, not per rendered frame.
     ccstd::vector<Page> _pages;
     ccstd::vector<uint32_t> _reservedSlots;
-    ccstd::unordered_map<uint64_t, uint32_t> _lookup;
+    ccstd::unordered_map<uint64_t, uint32_t> _pageToSlot;
 
     VTPageTable _pageTable;
     std::unique_ptr<VTPageComposer> _composer;

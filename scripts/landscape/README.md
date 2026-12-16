@@ -19,6 +19,13 @@ formats are fixed in code; the manifest contains dataset dimensions, height rang
 materials and decals. `decalLibrary.nearDistance` and `farDistance` apply to all
 displaced decals in one Landscape; placements contain only `x`, `z`, `size`, `layer`.
 
+Each active displaced decal has one model per intersecting terrain node.
+All models share a normalized 16 × 16 grid. The vertex shader scales it to
+the full decal using `a_decalRegion` and clamps vertices to the current node.
+Adjacent nodes share the same edge samples. Grid spacing is the decal size
+divided by 16, so larger decals have less geometric detail per metre.
+Recompile the built-in decal effect when updating the instance layout.
+
 ## Splat tile format
 
 Material distribution is authored by the application or its asset tools.
@@ -122,8 +129,8 @@ The output layout is:
 ```text
 assets/landscape/<name>/
   <name>.json
-  nodes/L0/h_<x>_<y>.png
-  nodes/L1/h_<x>_<y>.png
+  nodes/L3/h_<x>_<y>.png
+  nodes/L4/h_<x>_<y>.png
   ...
 ```
 
@@ -138,6 +145,15 @@ full 16 bits quantized height in [0, 65535]
 LOD numbering follows CDLOD: `L0` is the finest (smallest) node level and
 larger level numbers are progressively coarser, with `Lmax` as the root. The
 global node subdivision at level `L` is `2^(maxTileLevel-L)` per sector axis.
+
+Each L0 node covers 16 × 16 metres with 16 × 16 cells. The generator derives
+`maxTileLevel = log2(sectorSize / 16)` (8 for the default 4096 m sector).
+Import and runtime loading reject manifests that violate this spacing.
+Regenerate incompatible datasets including their per-level bounds and tile paths.
+
+With one height sample per metre, the first 129 × 129 source tile fits at L3.
+The generator accepts power-of-two sector sizes from 128 to 4096 m and defaults
+to `minTileLevel = 3`. Finer geometry levels store bounds and share source tiles.
 
 The node coordinates are global within each level. A sector coordinate is
 derived by shifting the node coordinate right by `maxTileLevel-level`.
