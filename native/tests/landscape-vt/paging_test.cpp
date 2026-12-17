@@ -1346,8 +1346,14 @@ void testStitchedPageBounds() {
             const uint32_t side = data.nodesPerSectorSide(lod);
             for (const NodeAddress address : {NodeAddress{lod, 0, 0}, NodeAddress{lod, side, side}, NodeAddress{lod, side * 2 - 1, side * 3 - 1}}) {
                 const auto region = data.nodeRegion(address);
-                for (const float distance : {0.0F, 1.0F, 10.0F, 100.0F, 10000.0F}) {
-                    const cc::Vec3 camera{region.x, distance, region.z};
+                const float cell = region.size / VTGridMapping::SIDE;
+                const cc::Vec3 cameras[] = {
+                    {region.x, 0, region.z}, {region.x, 1, region.z}, {region.x, 10, region.z},
+                    {region.x, 100, region.z}, {region.x, 10000, region.z},
+                    {region.x + 11 * cell, 10 + 8 * cell, region.z + 5 * cell},
+                    {region.x + 7 * cell, -cell, region.z + 9 * cell},
+                };
+                for (const auto &camera : cameras) {
                     const auto entries = localLayout.buildGridMapping(data, address, 0, 10, camera);
                     const auto reference = referenceGridMapping(localLayout, region, 0, 10, camera);
                     require(entries.cells == reference.cells && entries.pages.size() == reference.pages.size(), "Distance subdivision or page indexing changed");

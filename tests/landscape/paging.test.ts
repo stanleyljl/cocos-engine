@@ -412,6 +412,18 @@ function drawKeys (tree: TreeFixture): string[] {
     return keys;
 }
 
+test('a coarse page is reused on both sides of a finer patch', () => {
+    const data = Object.assign(cacheData(0, 2, 3), { sectorSize: 16 });
+    const layout = new VTPageLayout(data.sectorSize);
+    // Exactly 8 units above the node, only the 4x4 patch under the camera needs L2.
+    const grid = layout.buildGridMapping(data, new NodeAddress(0, 1, 2), 0, 10, new Vec3(27, 18, 37));
+    expect(grid.pages.map((page) => page.key())).toEqual(['3:2:4', '3:3:4', '2:6:9', '3:2:5', '3:3:5']);
+    const rows = ['0000000011111111', '0000000022221111', '3333333344444444', '3333333344444444'];
+    for (let z = 0; z < 16; ++z) {
+        expect(grid.cells.subarray(z * 16, (z + 1) * 16).join('')).toBe(rows[Math.floor(z / 4)]);
+    }
+});
+
 describe('Landscape shared native/Web CPU paging scenarios', () => {
     test('matches every committed frame, page lifecycle and morph coverage', () => {
         const lines = PARITY_CASES.trimStart().split(/\r?\n/);

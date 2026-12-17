@@ -147,75 +147,97 @@ uint32_t VTPageLayout::levelForDistance(float distance) const {
     return level;
 }
 
-// Immutable inputs shared by one synchronous mapping traversal; never retained.
-struct VTPageLayout::GridMappingContext {
-    NodeAddress node;
-    LandscapeRegion region;
-    float cellSize;
-    // VT-relative level; negative when cells are smaller than an L0 page.
-    int32_t cellLevel;
+namespace {
+
+struct GridMapper {
+    // Block coordinates and both sizes are measured in grid cells.
+    struct Block {
+        uint32_t x;
+        uint32_t z;
+        uint32_t size;
+
+        std::array<Block, 4> children() const {
+            const auto half = size / 2;
+            return {{{x, z, half}, {x + half, z, half}, {x, z + half, half}, {x + half, z + half, half}}};
+        }
+    };
+
+    struct Page {
+        VTPageAddress address;
+        uint32_t size;
+    };
+
+    const VTPageLayout &layout;
     const Vec3 &camera;
-    float heightDistance;
+    float step;
+    int32_t cellLevel;
+    float dy;
+    VTGridMapping &result;
+    std::array<uint8_t, config::MAX_LOD_LEVELS + VTGridMapping::SIDE_BITS> lastPageByShift{};
+
+    // NOLINTNEXTLINE(misc-no-recursion) -- Each split halves the side, at most SIDE_BITS times.
+    void fill(Block block) {
+        for (const auto child : block.children()) {
+            const auto page = selectPage(child);
+            if (page.size < child.size) {
+                fill(child);
+            } else {
+                const auto index = findOrAddPage(page.address);
+                fillCells(child, index);
+            }
+        }
+    }
+
+    Page selectPage(Block block) const {
+        const auto [x, z, size] = block;
+        const float dx = std::max({x * step - camera.x, camera.x - (x + size) * step, 0.0F});
+        const float dz = std::max({z * step - camera.z, camera.z - (z + size) * step, 0.0F});
+        const auto desired = layout.levelForDistance(std::sqrt(dx * dx + dy * dy + dz * dz));
+        // Odd cells need at least a 2x2 page to cover vertex morphing.
+        const int32_t minShift = (x | z) & 1U;
+        const auto shift = std::max(static_cast<int32_t>(desired) - cellLevel, minShift);
+        return {{static_cast<uint32_t>(cellLevel + shift), x >> shift, z >> shift}, 1U << shift};
+    }
+
+    uint8_t findOrAddPage(VTPageAddress page) {
+        auto &pages = result.pages;
+        // Depth-first traversal finishes each aligned page before visiting its peers.
+        auto &index = lastPageByShift[static_cast<int32_t>(page.level) - cellLevel];
+        if (pages.empty() || pages[index].key() != page.key()) {
+            index = static_cast<uint8_t>(pages.size());
+            pages.push_back(page);
+        }
+        return index;
+    }
+
+    void fillCells(Block block, uint8_t index) {
+        // Leaves never overlap and cells already start at page 0.
+        if (index == 0) {
+            return;
+        }
+        constexpr auto width = VTGridMapping::SIDE;
+        auto offset = (block.z % width) * width + block.x % width;
+        for (uint32_t row = 0; row < block.size; ++row, offset += width) {
+            std::fill_n(result.cells.begin() + offset, block.size, index);
+        }
+    }
 };
+
+} // namespace
 
 VTGridMapping VTPageLayout::buildGridMapping(const LandscapeData &data, NodeAddress node, float minY, float maxY, const Vec3 &camera) const {
     assert(data.sectorSize == _sectorSize && node.level <= data.maxTileLevel);
     assert(node.x < data.nodesX(node.level) && node.z < data.nodesZ(node.level));
+    constexpr auto width = VTGridMapping::SIDE;
+    const float step = data.nodeSize(node.level) / width;
+    const int32_t nodeDepth = data.maxTileLevel - node.level;
+    const int32_t cellDepth = nodeDepth + VTGridMapping::SIDE_BITS;
+    const int32_t cellLevel = static_cast<int32_t>(_rootLevel) - cellDepth;
+    const float dy = std::max({minY - camera.y, camera.y - maxY, 0.0F});
     VTGridMapping result;
-    const auto region = data.nodeRegion(node);
-    const GridMappingContext context{
-        node,
-        region,
-        region.size / static_cast<float>(VTGridMapping::SIDE),
-        static_cast<int32_t>(_rootLevel) - static_cast<int32_t>(data.maxTileLevel - node.level + VTGridMapping::SIDE_BITS),
-        camera,
-        std::max({minY - camera.y, camera.y - maxY, 0.0F})};
-    // Keep the four initial quadrants and traversal order used for page admission.
-    constexpr uint32_t half = VTGridMapping::SIDE / 2;
-    for (uint32_t z = 0; z < VTGridMapping::SIDE; z += half) {
-        for (uint32_t x = 0; x < VTGridMapping::SIDE; x += half) {
-            mapGridBlock(context, x, z, VTGridMapping::SIDE_BITS - 1, result);
-        }
-    }
+    GridMapper mapper{*this, camera, step, cellLevel, dy, result};
+    mapper.fill({node.x * width, node.z * width, width});
     return result;
-}
-
-// Each subdivision decreases blockLevel; the fixed 16x16 grid needs at most four frames.
-// NOLINTNEXTLINE(misc-no-recursion)
-void VTPageLayout::mapGridBlock(const GridMappingContext &context, uint32_t left, uint32_t bottom, uint32_t blockLevel, VTGridMapping &result) const {
-    const uint32_t side = 1U << blockLevel;
-    const float x = context.region.x + left * context.cellSize;
-    const float z = context.region.z + bottom * context.cellSize;
-    const float size = side * context.cellSize;
-    const float dx = std::max({x - context.camera.x, context.camera.x - (x + size), 0.0F});
-    const float dz = std::max({z - context.camera.z, context.camera.z - (z + size), 0.0F});
-    const uint32_t desiredLevel = levelForDistance(std::sqrt(dx * dx + context.heightDistance * context.heightDistance + dz * dz));
-    if (blockLevel > 0 && pageSize(desiredLevel) < size) {
-        const uint32_t half = side / 2;
-        for (uint32_t row = bottom; row < bottom + side; row += half) {
-            for (uint32_t column = left; column < left + side; column += half) {
-                mapGridBlock(context, column, row, blockLevel - 1, result);
-            }
-        }
-        return;
-    }
-    // Aligned blocks contain every morph target. An odd single cell needs
-    // its 2x2 parent because odd vertices move to the preceding even vertex.
-    const int32_t coverageLevel = context.cellLevel + static_cast<int32_t>(blockLevel) + (blockLevel == 0 && ((left | bottom) & 1U) ? 1 : 0);
-    const uint32_t level = static_cast<uint32_t>(std::max(static_cast<int32_t>(desiredLevel), coverageLevel));
-    const auto shift = static_cast<uint32_t>(static_cast<int32_t>(level) - context.cellLevel);
-    const VTPageAddress page{level, (context.node.x * VTGridMapping::SIDE + left) >> shift, (context.node.z * VTGridMapping::SIDE + bottom) >> shift};
-    const auto found = std::find_if(result.pages.begin(), result.pages.end(), [page](const auto &entry) {
-        return entry.key() == page.key();
-    });
-    const size_t index = static_cast<size_t>(found - result.pages.begin());
-    assert(index < VTGridMapping::CELL_COUNT);
-    if (found == result.pages.end()) {
-        result.pages.push_back(page);
-    }
-    for (uint32_t row = bottom; row < bottom + side; ++row) {
-        std::fill_n(result.cells.begin() + row * VTGridMapping::SIDE + left, side, static_cast<uint8_t>(index));
-    }
 }
 
 } // namespace landscape

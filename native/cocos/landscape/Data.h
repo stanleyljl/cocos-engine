@@ -200,14 +200,10 @@ public:
     }
     // Distance-based material resolution, independent of geometry LOD.
     uint32_t levelForDistance(float distance) const;
-    // Subdivide a geometry node by distance; integer cell coordinates determine
-    // the containing page, including the complete morph/stitch trajectory.
+    // Map cells to shared pages covering their full morph/stitch trajectories.
     VTGridMapping buildGridMapping(const LandscapeData &data, NodeAddress node, float minY, float maxY, const Vec3 &camera) const;
 
 private:
-    struct GridMappingContext;
-    void mapGridBlock(const GridMappingContext &context, uint32_t left, uint32_t bottom, uint32_t blockLevel, VTGridMapping &result) const;
-
     float _sectorSize;
     uint32_t _rootLevel{0};
 };

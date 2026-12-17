@@ -237,17 +237,6 @@ export class LandscapeData {
     }
 }
 
-// Immutable inputs shared by one synchronous mapping traversal; never retained.
-interface GridMappingContext {
-    readonly node: NodeAddress;
-    readonly region: LandscapeRegion;
-    readonly cellSize: number;
-    // VT-relative level; negative when cells are smaller than an L0 page.
-    readonly cellLevel: number;
-    readonly camera: Readonly<Vec3>;
-    readonly heightDistance: number;
-}
-
 export class VTPageLayout {
     private readonly _rootLevel: number;
 
@@ -282,59 +271,62 @@ export class VTPageLayout {
         return { x: page.x * size, z: page.z * size, size };
     }
 
-    // Subdivide a geometry node by distance; integer cell coordinates determine
-    // the containing page, including the complete morph/stitch trajectory.
     public buildGridMapping (data: LandscapeData, node: NodeAddress, minY: number, maxY: number, camera: Readonly<Vec3>): VTGridMapping {
         const result = new VTGridMapping();
-        const region = data.nodeRegion(node);
-        const context: GridMappingContext = {
-            node,
-            region,
-            cellSize: region.size / VTGridMapping.SIDE,
-            cellLevel: this._rootLevel - (data.maxTileLevel - node.level + VTGridMapping.SIDE_BITS),
-            camera,
-            heightDistance: Math.max(minY - camera.y, camera.y - maxY, 0),
-        };
-        // Keep the four initial quadrants and traversal order used for page admission.
-        const half = VTGridMapping.SIDE / 2;
-        for (let z = 0; z < VTGridMapping.SIDE; z += half) {
-            for (let x = 0; x < VTGridMapping.SIDE; x += half) {
-                this.mapGridBlock(context, x, z, VTGridMapping.SIDE_BITS - 1, result);
-            }
-        }
-        return result;
-    }
+        const { cells, pages } = result;
+        const width = VTGridMapping.SIDE;
+        const step = data.nodeSize(node.level) / width;
+        const nodeDepth = data.maxTileLevel - node.level;
+        const cellDepth = nodeDepth + VTGridMapping.SIDE_BITS;
+        const cellLevel = this._rootLevel - cellDepth;
+        const dy = Math.max(minY - camera.y, camera.y - maxY, 0);
 
-    private mapGridBlock (context: GridMappingContext, left: number, bottom: number, blockLevel: number, result: VTGridMapping): void {
-        const side = 1 << blockLevel;
-        const x = context.region.x + left * context.cellSize;
-        const z = context.region.z + bottom * context.cellSize;
-        const size = side * context.cellSize;
-        const dx = Math.max(x - context.camera.x, context.camera.x - x - size, 0);
-        const dz = Math.max(z - context.camera.z, context.camera.z - z - size, 0);
-        const desiredLevel = this.levelForDistance(Math.sqrt(dx * dx + context.heightDistance * context.heightDistance + dz * dz));
-        if (blockLevel > 0 && this.pageSize(desiredLevel) < size) {
-            const half = side / 2;
-            for (let row = bottom; row < bottom + side; row += half) {
-                for (let column = left; column < left + side; column += half) {
-                    this.mapGridBlock(context, column, row, blockLevel - 1, result);
+        const selectPageShift = (x: number, z: number, size: number): number => {
+            const dx = Math.max(x * step - camera.x, camera.x - (x + size) * step, 0);
+            const dz = Math.max(z * step - camera.z, camera.z - (z + size) * step, 0);
+            const desired = this.levelForDistance(Math.sqrt(dx * dx + dy * dy + dz * dz));
+            // Odd cells need at least a 2x2 page to cover vertex morphing.
+            return Math.max(desired - cellLevel, (x | z) & 1);
+        };
+
+        // Depth-first traversal finishes each aligned page before visiting its peers.
+        const lastPageByShift: number[] = [];
+        const findOrAddPage = (shift: number, x: number, z: number): number => {
+            let index = lastPageByShift[shift];
+            if (index === undefined || pages[index].x !== x || pages[index].z !== z) {
+                index = pages.length;
+                lastPageByShift[shift] = index;
+                pages.push(new VTPageAddress(cellLevel + shift, x, z));
+            }
+            return index;
+        };
+
+        const fillCells = (x: number, z: number, size: number, index: number): void => {
+            // Leaves never overlap and cells already start at page 0.
+            if (index === 0) {
+                return;
+            }
+            let offset = (z % width) * width + x % width;
+            for (let row = 0; row < size; ++row, offset += width) {
+                cells.fill(index, offset, offset + size);
+            }
+        };
+
+        const fill = (left: number, top: number, size: number): void => {
+            const half = size / 2;
+            for (let q = 0; q < 4; ++q) {
+                const x = left + (q & 1) * half;
+                const z = top + (q >> 1) * half;
+                const shift = selectPageShift(x, z, half);
+                if ((1 << shift) < half) {
+                    fill(x, z, half);
+                } else {
+                    const index = findOrAddPage(shift, x >> shift, z >> shift);
+                    fillCells(x, z, half, index);
                 }
             }
-            return;
-        }
-        // Aligned blocks contain every morph target. An odd single cell needs
-        // its 2x2 parent because odd vertices move to the preceding even vertex.
-        const coverageLevel = context.cellLevel + blockLevel + (blockLevel === 0 && ((left | bottom) & 1) ? 1 : 0);
-        const level = Math.max(desiredLevel, coverageLevel);
-        const shift = level - context.cellLevel;
-        const page = new VTPageAddress(level, (context.node.x * VTGridMapping.SIDE + left) >>> shift, (context.node.z * VTGridMapping.SIDE + bottom) >>> shift);
-        let index = result.pages.findIndex((entry) => entry.key() === page.key());
-        if (index < 0) {
-            index = result.pages.length;
-            result.pages.push(page);
-        }
-        for (let row = bottom; row < bottom + side; ++row) {
-            result.cells.fill(index, row * VTGridMapping.SIDE + left, row * VTGridMapping.SIDE + left + side);
-        }
+        };
+        fill(node.x * width, node.z * width, width);
+        return result;
     }
 }
