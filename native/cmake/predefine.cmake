@@ -292,6 +292,7 @@ function(cc_gen_swig_files cfg_directory output_dir)
         -DCC_PLATFORM=3
         -Dconstexpr=const
         -DCC_PLATFORM_ANDROID=3
+        -DCC_USE_LANDSCAPE=$<BOOL:${USE_LANDSCAPE}>
         -I${SWIG_DIR}/share/swig/4.1.0/javascript/cocos
         -I${SWIG_DIR}/share/swig/4.1.0
         -I${CMAKE_CURRENT_LIST_DIR}/

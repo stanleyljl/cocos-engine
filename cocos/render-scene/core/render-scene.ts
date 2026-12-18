@@ -21,6 +21,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
+import { USE_LANDSCAPE } from 'internal:constants';
 import { Root } from '../../root';
 import { Node } from '../../scene-graph';
 import { Camera } from '../scene/camera';
@@ -35,6 +36,7 @@ import { DrawBatch2D } from '../../2d/renderer/draw-batch';
 import { LODGroup } from '../scene/lod-group';
 import type { LandscapeInstance } from '../../landscape/LandscapeInstance';
 import { assert } from '../../core/platform/debug';
+import { remove } from '../../core/utils/array';
 
 export interface IRenderSceneInfo {
     name: string;
@@ -140,9 +142,16 @@ export class RenderScene {
     }
 
     /** @engineInternal Landscapes collect terrain models for each render pass. */
-    get landscapes (): readonly LandscapeInstance[] {
-        return this._landscapes;
-    }
+    public declare readonly landscapes: readonly LandscapeInstance[];
+    /** @engineInternal */
+    public declare addLandscape: (landscape: LandscapeInstance) => void;
+    /** @engineInternal */
+    public declare removeLandscape: (landscape: LandscapeInstance) => void;
+    /** @engineInternal */
+    public declare beginLandscapeInitialization: () => void;
+    /** @engineInternal */
+    public declare endLandscapeInitialization: () => void;
+    private declare _initializingLandscapes: number;
 
     /**
      * @en All active 2d draw batches of the render scene.
@@ -163,8 +172,6 @@ export class RenderScene {
     private _name = '';
     private _cameras: Camera[] = [];
     private _models: Model[] = [];
-    private readonly _landscapes: LandscapeInstance[] = [];
-    private _initializingLandscapes = 0;
     private _lodGroups: LODGroup[] = []; // LOD Group gathered
     private _batches: DrawBatch2D[] = [];
     private _directionalLights: DirectionalLight[] = [];
@@ -186,6 +193,32 @@ export class RenderScene {
 
     constructor (root: Root) {
         this._root = root;
+        // Cached editor engines may lack this constant. Only an explicit false strips Landscape.
+        if (USE_LANDSCAPE !== false) {
+            const landscapes: LandscapeInstance[] = [];
+            this.landscapes = landscapes;
+            this._initializingLandscapes = 0;
+            this.addLandscape = (landscape): void => {
+                if (!landscapes.includes(landscape)) {
+                    landscapes.push(landscape);
+                }
+            };
+            this.removeLandscape = (landscape): void => {
+                remove(landscapes, landscape);
+            };
+            this.beginLandscapeInitialization = (): void => {
+                ++this._initializingLandscapes;
+            };
+            this.endLandscapeInitialization = (): void => {
+                assert(this._initializingLandscapes > 0);
+                --this._initializingLandscapes;
+            };
+        }
+    }
+
+    /** Initial terrain resources have reached the configured LOD/capacity target. */
+    public isReady (): boolean {
+        return USE_LANDSCAPE === false || (this._initializingLandscapes === 0 && this.landscapes.every((landscape) => landscape.isReady()));
     }
 
     /**
@@ -252,8 +285,10 @@ export class RenderScene {
      * @zh 销毁渲染场景，请不要手动销毁，会造成未知行为。
      */
     public destroy (): void {
-        for (const landscape of this._landscapes.slice()) {
-            landscape.onDisable();
+        if (USE_LANDSCAPE !== false) {
+            for (const landscape of this.landscapes.slice()) {
+                landscape.onDisable();
+            }
         }
         this.removeCameras();
         this.removeSphereLights();
@@ -505,37 +540,6 @@ export class RenderScene {
         this._rangedDirLights.length = 0;
     }
 
-    /** @engineInternal Register an initialized LandscapeInstance runtime. */
-    public addLandscape (landscape: LandscapeInstance): void {
-        if (!this._landscapes.includes(landscape)) {
-            this._landscapes.push(landscape);
-        }
-    }
-
-    /** @engineInternal Includes asynchronous initialization before runtimes are published. */
-    public beginLandscapeInitialization (): void {
-        ++this._initializingLandscapes;
-    }
-
-    /** @engineInternal Balance on successful initialization, disable or destruction. */
-    public endLandscapeInitialization (): void {
-        assert(this._initializingLandscapes > 0);
-        --this._initializingLandscapes;
-    }
-
-    /** Initial terrain resources have reached the configured LOD/capacity target. */
-    public isReady (): boolean {
-        return this._initializingLandscapes === 0 && this._landscapes.every((landscape) => landscape.isReady());
-    }
-
-    /** @engineInternal Detach a LandscapeInstance before releasing its runtime. */
-    public removeLandscape (landscape: LandscapeInstance): void {
-        const index = this._landscapes.indexOf(landscape);
-        if (index !== -1) {
-            this._landscapes.splice(index, 1);
-        }
-    }
-
     /**
      * @en Add a model, all models attached to the render scene will be submitted for rendering.
      * @zh 增加一个模型，渲染场景上挂载的所有模型都会被提交渲染。
@@ -659,8 +663,10 @@ export class RenderScene {
      * @zh 通知所有模型全局管线状态已更新，需要更新自身状态。
      */
     public onGlobalPipelineStateChanged (): void {
-        for (const landscape of this._landscapes) {
-            landscape.onGlobalPipelineStateChanged();
+        if (USE_LANDSCAPE !== false) {
+            for (const landscape of this.landscapes) {
+                landscape.onGlobalPipelineStateChanged();
+            }
         }
         this._models.forEach((m) => {
             m.onGlobalPipelineStateChanged();

@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { USE_LANDSCAPE } from 'internal:constants';
 import { SubModel } from '../render-scene/scene/submodel';
 import { isEnableEffect, SetIndex } from './define';
 import { Device, RenderPass, Shader, CommandBuffer } from '../gfx';
@@ -100,10 +101,12 @@ export class RenderShadowMapBatchedQueue {
                 const spotLight = light as SpotLight;
                 if (spotLight.shadowEnabled) {
                     const visibility = spotLight.visibility;
-                    for (const landscape of camera.scene!.landscapes) {
-                        for (const model of landscape.getPassModels(spotLight.frustum, true)) {
-                            if ((visibility & model.node.layer) === model.node.layer) {
-                                this.add(model, level);
+                    if (USE_LANDSCAPE !== false) {
+                        for (const landscape of camera.scene!.landscapes) {
+                            for (const model of landscape.getPassModels(spotLight.frustum, true)) {
+                                if ((visibility & model.node.layer) === model.node.layer) {
+                                    this.add(model, level);
+                                }
                             }
                         }
                     }

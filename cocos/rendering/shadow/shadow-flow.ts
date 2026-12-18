@@ -23,6 +23,7 @@
 */
 
 import { ccclass } from 'cc.decorator';
+import { USE_LANDSCAPE } from 'internal:constants';
 import { PIPELINE_FLOW_SHADOW, supportsR32FloatTexture, UBOCameraEnum, UBOCSMEnum, UBOGlobalEnum, UBOShadowEnum } from '../define';
 import { IRenderFlowInfo, RenderFlow } from '../render-flow';
 import { ForwardFlowPriority } from '../enum';
@@ -129,7 +130,7 @@ export class ShadowFlow extends RenderFlow {
             m++;
         }
 
-        if (castShadowObjects.length === 0 && camera.scene!.landscapes.length === 0) {
+        if (castShadowObjects.length === 0 && (USE_LANDSCAPE === false || camera.scene!.landscapes.length === 0)) {
             this.clearShadowMap(_validLights, camera);
             return;
         }

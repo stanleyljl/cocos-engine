@@ -23,6 +23,7 @@
 */
 
 import { ccclass, displayOrder, serializable, type } from 'cc.decorator';
+import { USE_LANDSCAPE } from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import { prepareLandscapes, sceneCulling, validPunctualLightsCulling } from './scene-culling';
 import { Asset } from '../asset/assets/asset';
@@ -482,7 +483,9 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
         this.emit(PipelineEventType.RENDER_FRAME_BEGIN, cameras);
         this._ensureEnoughSize(cameras);
         decideProfilerCamera(cameras);
-        prepareLandscapes(cameras);
+        if (USE_LANDSCAPE !== false) {
+            prepareLandscapes(cameras);
+        }
 
         for (let i = 0; i < cameras.length; i++) {
             const camera = cameras[i];

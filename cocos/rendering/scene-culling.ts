@@ -21,6 +21,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
+import { USE_LANDSCAPE } from 'internal:constants';
 import { Model } from '../render-scene/scene/model';
 import { Camera, CameraUsage, SkyBoxFlagValue } from '../render-scene/scene/camera';
 import { Vec3, Pool, geometry, cclegacy, warnID } from '../core';
@@ -113,9 +114,11 @@ export function shadowCulling (camera: Camera, sceneData: PipelineSceneData, lay
     const dirLightFrustum = layer.validFrustum;
     const dirShadowObjects = layer.shadowObjects;
     dirShadowObjects.length = 0;
-    for (const landscape of scene.landscapes) {
-        for (const model of landscape.getPassModels(dirLightFrustum, true)) {
-            dirShadowObjects.push(getRenderObject(model, camera));
+    if (USE_LANDSCAPE !== false) {
+        for (const landscape of scene.landscapes) {
+            for (const model of landscape.getPassModels(dirLightFrustum, true)) {
+                dirShadowObjects.push(getRenderObject(model, camera));
+            }
         }
     }
     const visibility = camera.visibility;
@@ -231,10 +234,12 @@ export function sceneCulling (sceneData: PipelineSceneData, pipelineUBO: Pipelin
     for (let i = 0; i < models.length; i++) {
         enqueueRenderObject(models[i]);
     }
-    for (const landscape of scene.landscapes) {
-        landscape.preparePasses(camera, sceneData);
-        for (const model of landscape.getPassModels(camera.frustum, false)) {
-            renderObjects.push(getRenderObject(model, camera));
+    if (USE_LANDSCAPE !== false) {
+        for (const landscape of scene.landscapes) {
+            landscape.preparePasses(camera, sceneData);
+            for (const model of landscape.getPassModels(camera.frustum, false)) {
+                renderObjects.push(getRenderObject(model, camera));
+            }
         }
     }
 }

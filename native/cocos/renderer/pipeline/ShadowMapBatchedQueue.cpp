@@ -37,7 +37,9 @@
 #include "scene/Shadow.h"
 #include "scene/SpotLight.h"
 #include "shadow/CSMLayers.h"
-#include "landscape/LandscapeInstance.h"
+#if CC_USE_LANDSCAPE
+    #include "landscape/LandscapeInstance.h"
+#endif
 #include "scene/RenderScene.h"
 
 namespace cc {
@@ -86,11 +88,13 @@ void ShadowMapBatchedQueue::gatherLightPasses(const scene::Camera *camera, const
                 if (spotLight->isShadowEnabled()) {
                     const auto visibility = spotLight->getVisibility();
                     geometry::AABB ab;
+#if CC_USE_LANDSCAPE
                     for (auto *terrain : camera->getScene()->getLandscapes()) {
                         for (const auto *model : terrain->getPassModels(spotLight->getFrustum(), true)) {
                             if ((visibility & model->getNode()->getLayer()) == model->getNode()->getLayer()) add(model);
                         }
                     }
+#endif
                     for (const auto &ro : castShadowObjects) {
                         const auto *model = ro.model;
                         if ((visibility & model->getNode()->getLayer()) != model->getNode()->getLayer() || !model->isEnabled() || !model->isCastShadow() || !model->getNode()) {

@@ -31,7 +31,9 @@
 #include "cocos/bindings/auto/jsb_geometry_auto.h"
 #include "cocos/bindings/auto/jsb_gfx_auto.h"
 #include "cocos/bindings/auto/jsb_gi_auto.h"
-#include "cocos/bindings/auto/jsb_landscape_auto.h"
+#if CC_USE_LANDSCAPE
+    #include "cocos/bindings/auto/jsb_landscape_auto.h"
+#endif
 #include "cocos/bindings/auto/jsb_network_auto.h"
 #include "cocos/bindings/auto/jsb_pipeline_auto.h"
 #include "cocos/bindings/auto/jsb_render_auto.h"
@@ -174,7 +176,9 @@ bool jsb_register_all_modules() {
     se->addRegisterCallback(register_all_geometry);
     se->addRegisterCallback(register_all_geometry_manual);
     se->addRegisterCallback(register_all_scene);
+#if CC_USE_LANDSCAPE
     se->addRegisterCallback(register_all_landscape);
+#endif
     se->addRegisterCallback(register_all_gi);
     se->addRegisterCallback(register_all_scene_manual);
     se->addRegisterCallback(register_all_render);

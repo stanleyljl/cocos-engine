@@ -49,7 +49,9 @@
 #include "scene/Skybox.h"
 #include "scene/SpotLight.h"
 #include "shadow/CSMLayers.h"
-#include "landscape/LandscapeInstance.h"
+#if CC_USE_LANDSCAPE
+    #include "landscape/LandscapeInstance.h"
+#endif
 
 namespace cc {
 namespace pipeline {
@@ -134,11 +136,13 @@ void shadowCulling(const RenderPipeline *pipeline, const scene::Camera *camera, 
 
     layer->clearShadowObjects();
 
+#if CC_USE_LANDSCAPE
     for (auto *terrain : scene->getLandscapes()) {
         for (const auto *model : terrain->getPassModels(layer->getValidFrustum(), true)) {
             layer->addShadowObject(genRenderObject(model, camera));
         }
     }
+#endif
 
     if (csmLayers->getLayerObjects().empty()) return;
 
@@ -180,6 +184,7 @@ void shadowCulling(const RenderPipeline *pipeline, const scene::Camera *camera, 
     }
 }
 
+#if CC_USE_LANDSCAPE
 void prepareLandscapes(const ccstd::vector<scene::Camera *> &cameras, bool cullingEnabledOnly) {
     ccstd::vector<landscape::LandscapeInstance *> prepared;
     for (const auto *camera : cameras) {
@@ -195,6 +200,7 @@ void prepareLandscapes(const ccstd::vector<scene::Camera *> &cameras, bool culli
         }
     }
 }
+#endif
 
 void sceneCulling(const RenderPipeline *pipeline, scene::Camera *camera) {
     CC_PROFILE(SceneCulling);
@@ -295,6 +301,7 @@ void sceneCulling(const RenderPipeline *pipeline, scene::Camera *camera) {
         }
     }
 
+#if CC_USE_LANDSCAPE
     // Light frusta are ready. Collect this camera's passes from the shared terrain selection.
     for (auto *terrain : scene->getLandscapes()) {
         terrain->preparePasses(*camera, *sceneData);
@@ -302,6 +309,7 @@ void sceneCulling(const RenderPipeline *pipeline, scene::Camera *camera) {
             sceneData->addRenderObject(genRenderObject(model, camera));
         }
     }
+#endif
 }
 
 } // namespace pipeline

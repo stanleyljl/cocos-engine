@@ -1010,6 +1010,10 @@ module.exports = link(mixin({
             label: "地形",
             description: "地形功能支持。",
         },
+        landscape: {
+            label: "大世界地形",
+            description: "支持动态 LOD、虚拟纹理和资源流式加载的大世界地形系统。",
+        },
         light_probe: {
             label: "光照探针",
             description: "光照探针功能支持。",

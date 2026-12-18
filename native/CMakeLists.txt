@@ -49,6 +49,7 @@ cc_set_if_undefined(USE_PLUGINS              ON)
 cc_set_if_undefined(USE_OCCLUSION_QUERY      ON)
 cc_set_if_undefined(USE_DEBUG_RENDERER       ON)
 cc_set_if_undefined(USE_GEOMETRY_RENDERER    ON)
+cc_set_if_undefined(USE_LANDSCAPE            ON)
 cc_set_if_undefined(USE_WEBP                 ON)
 cc_set_if_undefined(NET_MODE                  0) # 0 is client
 cc_set_if_undefined(USE_REMOTE_LOG           OFF)
@@ -232,6 +233,7 @@ cc_inspect_values(
     USE_SPINE_4_2
     USE_WEBSOCKET_SERVER
     USE_PHYSICS_PHYSX
+    USE_LANDSCAPE
     USE_JOB_SYSTEM_TBB
     USE_JOB_SYSTEM_TASKFLOW
     USE_XR
@@ -1623,37 +1625,41 @@ endif()
 
 
 ##### landscape
-cocos_source_files(
-                 cocos/landscape/Config.h
-                 cocos/landscape/Data.h
-                 cocos/landscape/Data.cpp
-                 cocos/landscape/Query.h
-                 cocos/landscape/Query.cpp
-                 cocos/landscape/PhysicsResources.h
-                 cocos/landscape/PhysicsResources.cpp
-                 cocos/landscape/GridMesh.h
-                 cocos/landscape/GridMesh.cpp
-                 cocos/landscape/Residency.h
-                 cocos/landscape/Residency.cpp
-                 cocos/landscape/MaterialLibrary.h
-                 cocos/landscape/MaterialLibrary.cpp
-                 cocos/landscape/VTRenderer.h
-                 cocos/landscape/VTRenderer.cpp
-                 cocos/landscape/VTPageStages.h
-                 cocos/landscape/VTPageStages.cpp
-                 cocos/landscape/DecalRenderer.h
-                 cocos/landscape/DecalRenderer.cpp
-                 cocos/landscape/Quadtree.h
-                 cocos/landscape/Quadtree.cpp
-                 cocos/landscape/Schedule.h
-                 cocos/landscape/Schedule.cpp
-                 cocos/landscape/Renderer.h
-                 cocos/landscape/Renderer.cpp
-                 cocos/landscape/LandscapeInstance.h
-                 cocos/landscape/LandscapeInstance.cpp
-                 cocos/landscape/Asset.h
-                 cocos/landscape/Asset.cpp
-)
+if(USE_LANDSCAPE)
+    cocos_source_files(
+        cocos/landscape/Config.h
+        cocos/landscape/Data.h
+        cocos/landscape/Data.cpp
+        cocos/landscape/Query.h
+        cocos/landscape/Query.cpp
+        cocos/landscape/PhysicsResources.h
+        cocos/landscape/PhysicsResources.cpp
+        cocos/landscape/GridMesh.h
+        cocos/landscape/GridMesh.cpp
+        cocos/landscape/Residency.h
+        cocos/landscape/Residency.cpp
+        cocos/landscape/MaterialLibrary.h
+        cocos/landscape/MaterialLibrary.cpp
+        cocos/landscape/VTRenderer.h
+        cocos/landscape/VTRenderer.cpp
+        cocos/landscape/VTPageStages.h
+        cocos/landscape/VTPageStages.cpp
+        cocos/landscape/DecalRenderer.h
+        cocos/landscape/DecalRenderer.cpp
+        cocos/landscape/Quadtree.h
+        cocos/landscape/Quadtree.cpp
+        cocos/landscape/Schedule.h
+        cocos/landscape/Schedule.cpp
+        cocos/landscape/Renderer.h
+        cocos/landscape/Renderer.cpp
+        cocos/landscape/LandscapeInstance.h
+        cocos/landscape/LandscapeInstance.cpp
+        cocos/landscape/Asset.h
+        cocos/landscape/Asset.cpp
+        NO_WERROR NO_UBUILD ${SWIG_OUTPUT}/jsb_landscape_auto.cpp
+                            ${SWIG_OUTPUT}/jsb_landscape_auto.h
+    )
+endif()
 
 ##### scene
 cocos_source_files(
@@ -2332,8 +2338,6 @@ cocos_source_files(
                             ${SWIG_OUTPUT}/jsb_pipeline_auto.h
     NO_WERROR   NO_UBUILD   ${SWIG_OUTPUT}/jsb_scene_auto.cpp
                             ${SWIG_OUTPUT}/jsb_scene_auto.h
-    NO_WERROR   NO_UBUILD   ${SWIG_OUTPUT}/jsb_landscape_auto.cpp
-                            ${SWIG_OUTPUT}/jsb_landscape_auto.h
     NO_WERROR   NO_UBUILD   ${SWIG_OUTPUT}/jsb_gi_auto.cpp
                             ${SWIG_OUTPUT}/jsb_gi_auto.h
     NO_WERROR   NO_UBUILD   ${SWIG_OUTPUT}/jsb_assets_auto.cpp
@@ -3471,6 +3475,7 @@ function(cc_apply_definations target)
         $<IF:$<BOOL:${USE_OCCLUSION_QUERY}>,CC_USE_OCCLUSION_QUERY=1,CC_USE_OCCLUSION_QUERY=0>
         $<IF:$<BOOL:${USE_DEBUG_RENDERER}>,CC_USE_DEBUG_RENDERER=1,CC_USE_DEBUG_RENDERER=0>
         $<IF:$<BOOL:${USE_GEOMETRY_RENDERER}>,CC_USE_GEOMETRY_RENDERER=1,CC_USE_GEOMETRY_RENDERER=0>
+        $<IF:$<BOOL:${USE_LANDSCAPE}>,CC_USE_LANDSCAPE=1,CC_USE_LANDSCAPE=0>
         $<IF:$<BOOL:${USE_WEBP}>,CC_USE_WEBP=1,CC_USE_WEBP=0>
         $<IF:$<BOOL:${CC_EDITOR}>,CC_EDITOR=1,CC_EDITOR=0>
         $<IF:$<BOOL:${ENABLE_FLOAT_OUTPUT}>,ENABLE_FLOAT_OUTPUT=1,ENABLE_FLOAT_OUTPUT=0>

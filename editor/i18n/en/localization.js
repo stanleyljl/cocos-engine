@@ -1032,6 +1032,10 @@ module.exports = link(mixin({
             label: "Terrain",
             description: "Terrain support.",
         },
+        landscape: {
+            label: "Landscape",
+            description: "Large-scale terrain rendering with dynamic LOD, virtual texturing and resource streaming.",
+        },
         light_probe: {
             label: "Light Probe",
             description: "Light Probe support.",

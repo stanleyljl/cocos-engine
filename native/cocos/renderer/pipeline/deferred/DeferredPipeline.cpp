@@ -126,7 +126,9 @@ void DeferredPipeline::render(const ccstd::vector<scene::Camera *> &cameras) {
 
     ensureEnoughSize(cameras);
     decideProfilerCamera(cameras);
+#if CC_USE_LANDSCAPE
     prepareLandscapes(cameras, false);
+#endif
 
     for (auto *camera : cameras) {
         sceneCulling(this, camera);

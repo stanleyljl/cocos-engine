@@ -4,9 +4,50 @@ import { SplashScreen } from '../../cocos/game/splash-screen';
 import { Landscape } from '../../cocos/landscape/landscape';
 import type { LandscapeInstance } from '../../cocos/landscape/LandscapeInstance';
 import { RenderScene } from '../../cocos/render-scene/core/render-scene';
+import type { Camera } from '../../cocos/render-scene/scene/camera';
+import { PipelineSceneData } from '../../cocos/rendering/pipeline-scene-data';
+import { PipelineUBO } from '../../cocos/rendering/pipeline-ubo';
+import { sceneCulling, shadowCulling } from '../../cocos/rendering/scene-culling';
+import { ShadowLayerVolume } from '../../cocos/rendering/shadow/csm-layers';
 import { Node, Scene } from '../../cocos/scene-graph';
 
 afterEach(() => jest.restoreAllMocks());
+
+describe('Landscape feature switch', () => {
+    const constants = jest.requireMock('internal:constants') as { USE_LANDSCAPE?: boolean };
+    const original = constants.USE_LANDSCAPE;
+
+    afterEach(() => {
+        constants.USE_LANDSCAPE = original;
+    });
+
+    test('an editor cache predating USE_LANDSCAPE still supports terrain registration', () => {
+        delete constants.USE_LANDSCAPE;
+        const scene = new RenderScene(director.root!);
+        scene.beginLandscapeInitialization();
+        expect(scene.isReady()).toBe(false);
+        scene.endLandscapeInitialization();
+        expect(scene.isReady()).toBe(true);
+        expect(scene.addLandscape).toBeDefined();
+    });
+
+    test('a scene without Landscape needs no terrain state for startup, rendering or shutdown', () => {
+        constants.USE_LANDSCAPE = false;
+        const scene = new RenderScene(director.root!);
+        scene.initialize({ name: 'no-landscape' });
+        expect(scene).not.toHaveProperty('landscapes');
+        expect(scene).not.toHaveProperty('addLandscape');
+        expect(scene).not.toHaveProperty('beginLandscapeInitialization');
+        expect(scene.isReady()).toBe(true);
+
+        const camera = { scene, clearFlag: 0 } as Camera;
+        const data = new PipelineSceneData();
+        sceneCulling(data, new PipelineUBO(), camera);
+        shadowCulling(camera, data, new ShadowLayerVolume(0));
+        scene.onGlobalPipelineStateChanged();
+        scene.destroy();
+    });
+});
 
 test('scene readiness waits for every terrain and pending initialization', () => {
     const scene = new RenderScene(director.root!);
@@ -14,14 +55,15 @@ test('scene readiness waits for every terrain and pending initialization', () =>
     scene.beginLandscapeInitialization();
     scene.beginLandscapeInitialization();
     const first = { isReady: jest.fn(() => true) } as unknown as LandscapeInstance;
-    const second = { isReady: jest.fn(() => false) } as unknown as LandscapeInstance;
+    const secondReady = jest.fn(() => false);
+    const second = { isReady: secondReady } as unknown as LandscapeInstance;
     scene.addLandscape(first);
     scene.endLandscapeInitialization();
     expect(scene.isReady()).toBe(false);
     scene.addLandscape(second);
     scene.endLandscapeInitialization();
     expect(scene.isReady()).toBe(false);
-    jest.mocked(second.isReady).mockReturnValue(true);
+    secondReady.mockReturnValue(true);
     expect(scene.isReady()).toBe(true);
     scene.removeLandscape(first);
     scene.removeLandscape(second);
@@ -157,14 +199,14 @@ test('a camera enabled during scene updates still waits for terrain readiness', 
     const camera = { enabled: false };
     const ready = jest.fn(() => false);
     jest.spyOn(director, 'getScene').mockReturnValue({ renderScene: { isReady: ready, cameras: [camera] } } as unknown as Scene);
-    jest.spyOn(director, 'tick').mockImplementation(() => {
+    const tick = jest.spyOn(director, 'tick').mockImplementation(() => {
         camera.enabled = true;
         game._onAfterRender();
     });
     game._updateCallback();
     expect(splash.draw).toHaveBeenCalledWith(0);
     expect(release).not.toHaveBeenCalled();
-    jest.mocked(director.tick).mockImplementation(() => {
+    tick.mockImplementation(() => {
         camera.enabled = false;
     });
     game._updateCallback();

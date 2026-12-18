@@ -358,8 +358,9 @@
         },
         "landscape": {
             "default": true,
-            "label": "Landscape",
-            "description": "Next-gen large-world terrain.",
+            "label": "i18n:ENGINE.features.landscape.label",
+            "description": "i18n:ENGINE.features.landscape.description",
+            "cmakeConfig": "USE_LANDSCAPE",
             "category": "3d",
             "dependencies": [
                 "3d"

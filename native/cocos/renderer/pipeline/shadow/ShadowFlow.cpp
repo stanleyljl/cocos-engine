@@ -110,8 +110,11 @@ void ShadowFlow::render(scene::Camera *camera) {
 
     lightCollecting();
 
-    if (csmLayers->getCastShadowObjects().empty() && sceneData->getRenderObjects().empty() &&
-        camera->getScene()->getLandscapes().empty()) {
+    bool noShadowCasters = csmLayers->getCastShadowObjects().empty() && sceneData->getRenderObjects().empty();
+#if CC_USE_LANDSCAPE
+    noShadowCasters = noShadowCasters && camera->getScene()->getLandscapes().empty();
+#endif
+    if (noShadowCasters) {
         clearShadowMap(camera);
         return;
     }

@@ -29,6 +29,7 @@ option(USE_PHYSICS_PHYSX        "Use PhysX Physics"                     ON)
 option(USE_OCCLUSION_QUERY      "Use Occlusion Query"                   ON)
 option(USE_DEBUG_RENDERER       "Use Debug Renderer"                    ON)
 option(USE_GEOMETRY_RENDERER    "Use Geometry Renderer"                 ON)
+option(USE_LANDSCAPE            "Enable Landscape"                      ON)
 option(USE_WEBP                 "Use Webp"                              ON)
 
 if(NOT RES_DIR)

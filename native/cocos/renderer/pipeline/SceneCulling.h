@@ -48,8 +48,10 @@ class ShadowTransformInfo;
 RenderObject genRenderObject(const scene::Model *, const scene::Camera *);
 void validPunctualLightsCulling(const RenderPipeline *pipeline, const scene::Camera *camera);
 void shadowCulling(const RenderPipeline *, const scene::Camera *, ShadowTransformInfo *);
+#if CC_USE_LANDSCAPE
 // Native ForwardPipeline can skip camera culling; DeferredPipeline always culls.
 void prepareLandscapes(const ccstd::vector<scene::Camera *> &cameras, bool cullingEnabledOnly);
+#endif
 void sceneCulling(const RenderPipeline *, scene::Camera *);
 } // namespace pipeline
 } // namespace cc

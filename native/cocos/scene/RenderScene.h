@@ -36,9 +36,11 @@ namespace cc {
 class Node;
 class SkinningModel;
 class BakedSkinningModel;
+#if CC_USE_LANDSCAPE
 namespace landscape {
 class LandscapeInstance;
 }
+#endif
 
 namespace scene {
 
@@ -107,13 +109,15 @@ public:
     void removeModel(Model *model);
     void removeModels();
 
+#if CC_USE_LANDSCAPE
     void addLandscape(landscape::LandscapeInstance *terrain);
     void removeLandscape(landscape::LandscapeInstance *terrain);
     // Track initialization separately; only fully initialized runtimes are published.
     void beginLandscapeInitialization();
     void endLandscapeInitialization();
-    bool isReady() const;
     const ccstd::vector<landscape::LandscapeInstance *> &getLandscapes() const { return _landscapes; }
+#endif
+    bool isReady() const;
 
     void addBatch(DrawBatch2D *);
     void removeBatch(DrawBatch2D *);
@@ -143,8 +147,10 @@ private:
     IntrusivePtr<DirectionalLight> _mainLight;
     IntrusivePtr<LodStateCache> _lodStateCache;
     ccstd::vector<IntrusivePtr<Model>> _models;
+#if CC_USE_LANDSCAPE
     ccstd::vector<landscape::LandscapeInstance *> _landscapes;
     uint32_t _initializingLandscapes{0};
+#endif
     ccstd::vector<IntrusivePtr<Camera>> _cameras;
     ccstd::vector<IntrusivePtr<DirectionalLight>> _directionalLights;
     ccstd::vector<IntrusivePtr<LODGroup>> _lodGroups;

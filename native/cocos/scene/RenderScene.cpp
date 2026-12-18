@@ -31,7 +31,9 @@
 #include "base/Log.h"
 #include "core/Root.h"
 #include "core/scene-graph/Node.h"
-#include "landscape/LandscapeInstance.h"
+#if CC_USE_LANDSCAPE
+    #include "landscape/LandscapeInstance.h"
+#endif
 #include "profiler/Profiler.h"
 #include "renderer/pipeline/PipelineSceneData.h"
 #include "renderer/pipeline/custom/RenderInterfaceTypes.h"
@@ -195,7 +197,9 @@ void RenderScene::update(uint32_t stamp) {
 }
 
 void RenderScene::destroy() {
+#if CC_USE_LANDSCAPE
     while (!_landscapes.empty()) _landscapes.back()->onDisable();
+#endif
     removeCameras();
     removeSphereLights();
     removeSpotLights();
@@ -398,6 +402,7 @@ void RenderScene::updateOctree(Model *model) {
     }
 }
 
+#if CC_USE_LANDSCAPE
 void RenderScene::addLandscape(landscape::LandscapeInstance *terrain) {
     if (std::find(_landscapes.begin(), _landscapes.end(), terrain) == _landscapes.end()) {
         _landscapes.push_back(terrain);
@@ -417,15 +422,22 @@ void RenderScene::endLandscapeInitialization() {
     CC_ASSERT(_initializingLandscapes > 0);
     --_initializingLandscapes;
 }
+#endif
 
 bool RenderScene::isReady() const {
+#if CC_USE_LANDSCAPE
     return _initializingLandscapes == 0 && std::all_of(_landscapes.begin(), _landscapes.end(), [](const auto *terrain) {
         return terrain->isReady();
     });
+#else
+    return true;
+#endif
 }
 
 void RenderScene::onGlobalPipelineStateChanged() {
+#if CC_USE_LANDSCAPE
     for (auto *terrain : _landscapes) terrain->onGlobalPipelineStateChanged();
+#endif
     for (const auto &model : _models) {
         model->onGlobalPipelineStateChanged();
     }
